@@ -96,9 +96,10 @@ implementation, and they do not share state.
   mappings and legacy apply.
 
 Add new functionality to `native/` only. Do not port native behavior into the
-legacy CLI, and do not reintroduce native `put`/`replace`/`file` commands: the
+legacy CLI, and do not reintroduce whole-role native `put`/`file` commands: the
 native edit path is `tfe-code apply` (compact `#@ role [v:HASH]` `<<< === >>>`
-patches or JSON batches).
+patches or JSON batches). `tfe-code replace` is a bulk RE2 front end that emits
+those apply fragments; it does not set role bodies directly.
 
 ## Task & Issue Pipeline (Mandatory Workflow)
 
@@ -142,7 +143,18 @@ Do not run destructive git commands (`git reset --hard`, `git checkout --`, `git
 - A check command must not invoke `tfe-code` itself. `apply --check` holds the
   workspace lock while the check runs, so a nested CLI call would wait on that
   lock. The lock now waits at most 30 s and then fails with an explicit message
-  instead of hanging forever.
+  instead of hanging forever. Checks run under `bash -o pipefail` when bash is
+  available and fall back to `sh -c`, so a failing stage in a pipeline fails the
+  check instead of being masked by the last command's status.
+- `tfe-code replace` is the bulk codemod: it turns RE2 matches into the
+  smallest unique `old` fragments, merges overlapping windows, never rewrites a
+  `{{child}}` reference, and commits through the same atomic, version-guarded
+  `apply` path. It is not the legacy whole-role `replace`; do not add a command
+  that sets a role body without apply's fragment and version checks.
+- `apply --dry-run` / `replace --dry-run` run the full validation and render but
+  write no source, state, index or draft: a rejected preview must not overwrite
+  `.tfe-code/last_failed_batch.json`. `--diff` prints a unified diff on stderr
+  and is not part of the JSON receipt.
 - A malformed or invalid transaction journal must stay in place and must not
   modify managed files; recovery removes the journal only after complete,
   idempotent restoration.
@@ -174,11 +186,11 @@ rtk ctest --test-dir /home/a.durynin/Projects/C++/TFEngineCode/build --output-on
 rtk git diff --check
 ```
 
-CTest currently registers 29 tests in `build` (including `test_cpp_import_core`,
+CTest currently registers 30 tests in `build` (including `test_cpp_import_core`,
 `test_qml_import_core`, `test_xml_import_core`, `test_cli_help_core`,
 `test_fast_route_core`,
-`test_apply_replace_core`, `test_list_core`, `test_prepare_batch_core`, and the
-core/crash/ObjectBox/manifest suites). Every
+`test_apply_replace_core`, `test_codemod_core`, `test_list_core`,
+`test_prepare_batch_core`, and the core/crash/ObjectBox/manifest suites). Every
 `tests/native/test_<module>_*.cc` becomes its own executable, and the module name
 is the part between `test_` and the *last* underscore, so `test_crash_matrix_long_tail.cc`
 belongs to module `crash_matrix_long`. The `TFE_CODE_ADD_TESTS` cache option takes a
@@ -195,10 +207,10 @@ TFE_CODE_RENDERER=/home/a.durynin/Projects/C++/TFEngineCode/build/tfe-code-rende
   rtk python3 -m unittest discover -s tests -v
 ```
 
-**Warning:** without `TFE_CODE_NATIVE` and `TFE_CODE_RENDERER`, 31 of the 38
+**Warning:** without `TFE_CODE_NATIVE` and `TFE_CODE_RENDERER`, 32 of the 39
 Python tests are skipped by the `skipUnless` guards in `tests/test_cli.py`, and
 a green run proves almost nothing. With both variables set the suite must report
-38/38. The C++ suites are plain `int main()` programs using a local `Expect()`
+39/39. The C++ suites are plain `int main()` programs using a local `Expect()`
 helper — there is no doctest, so a suite passes only when its process exits 0.
 
 Report the checks actually run and any remaining failures or skipped

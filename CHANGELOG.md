@@ -6,16 +6,50 @@
 - The native CLI now builds with MSVC x64. `native/platform.{h,cc}` isolates the
   platform differences: interactive-terminal detection (with Windows virtual-terminal
   enabling), the workspace file lock (`flock` / `LockFileEx`), process id, immediate
-  exit for the crash hook, and the `apply --check`/`check` shell runner (`/bin/sh -c` /
-  `cmd.exe /d /s /c` with the child's stderr merged into stdout).
-- CI builds and runs the C++ suites on `windows-latest`, and the release workflow
-  publishes `tfe-code-x86_64-pc-windows-msvc.zip` (`tfe-code.exe` + `objectbox.dll`)
-  alongside the existing Linux and macOS archives.
+  exit for the crash hook, and the `apply --check`/`check` shell runner
+  (`bash -o pipefail` with an `sh` fallback on POSIX, `cmd.exe /d /s /c` on Windows,
+  with the child's stderr merged into stdout).
+- CI builds and runs the C++ suites on `windows-2022` (MSVC 14.44), and the
+  release workflow publishes `tfe-code-x86_64-pc-windows-msvc.zip` (`tfe-code.exe`
+  plus its runtime DLLs) alongside the existing Linux and macOS archives.
 - The C++ suites share `tests/native/test_platform.h`: child processes with captured
   stdio, environment helpers, and crash injection by re-executing the suite instead of
   `fork()`.
 - CMake links `textfoundry_core`/`textfoundry_objectbox_store` without the GNU-only
-  `LINK_GROUP` on MSVC and copies `objectbox.dll` beside every executable and test.
+  `LINK_GROUP` on MSVC, relinks the Boost libraries folly omits, and copies
+  `objectbox.dll` beside every executable and test.
+
+## 0.7.0
+
+### Bulk codemods
+- `tfe-code replace PATTERN --with REWRITE` replaces RE2 matches across the
+  roles selected by queries, `--file`, `--prefix` or `--all`. Each match is
+  widened to the smallest unique line fragment, overlapping fragments merge,
+  `{{child}}` references are never rewritten, and the batch commits through the
+  same atomic, version-guarded `apply` path.
+- `search --regex --ids` and `prepare-batch` are documented as the discovery and
+  scripted-composition path when a plain regex is not enough.
+
+### Preview and verification
+- `apply --dry-run` / `replace --dry-run` run the normal version, fragment and
+  syntax validation and render the files without writing source, state, index
+  or draft. `--diff` prints a unified diff on stderr.
+- POSIX checks prefer `bash -o pipefail -c` and fall back to `sh -c`, so a
+  failing stage in a pipeline fails the check instead of being masked by the
+  last command's exit status.
+
+### Cheap reads and index diagnostics
+- `show IDS --ids` and `context ... --headings-only` return `#@ role [v:HASH]`
+  headers without role bodies.
+- `index [--json] [--rebuild]` reports the active index mode, store size,
+  role/file counts and store-vs-mirror health, and can republish the ObjectBox
+  store from the `project.json` mirror.
+
+### Docs
+- The skill covers bulk refactors and codemods, degraded-role diagnosis and
+  recovery, cheap role versions, the QML → C++ singleton recipe, ObjectBox index
+  health, dry-run/check rules, and the external-edit → `sync` / new-file →
+  `import` rule.
 
 ## 0.6.0
 

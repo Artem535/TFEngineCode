@@ -24,7 +24,8 @@ long ProcessId();
 [[noreturn]] void ExitNow(int status);
 
 // Runs `command` through the platform shell with `cwd` as the working directory
-// and the child's stderr merged into its stdout. Returns the child's exit status.
+// and the child's stderr merged into its stdout. POSIX prefers bash with
+// pipefail and falls back to sh; Windows uses cmd.exe. Returns the exit status.
 int RunShellCommand(const std::string& command, const std::filesystem::path& cwd);
 
 // Cross-process exclusive lock on a workspace file. Acquisition waits at most

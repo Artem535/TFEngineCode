@@ -40,6 +40,17 @@ bool WantsCommandHelp(int argc, char** argv) {
   return command != "check" && command != "apply";
 }
 
+// `replace`'s machine receipt. The unified diff is a human review artifact and
+// goes to stderr, so it is deliberately absent here.
+struct ReplaceReceipt {
+  std::vector<std::string> changed;
+  bool checked = false;
+  bool dry_run = false;
+  bool passed = true;
+  size_t roles = 0;
+  size_t replacements = 0;
+};
+
 std::string HumanBytes(uintmax_t bytes) {
   std::ostringstream out;
   out.setf(std::ios::fixed);
@@ -225,14 +236,17 @@ int main(int argc, char** argv) {
     std::vector<std::string> context_files;
     bool context_callers = false;
     bool context_references = false;
+    bool context_headings_only = false;
     auto& context_cmd = sub("context");
     context_cmd.add_option("QUERY", context_terms, "literal terms");
     context_cmd.add_option("--file", context_files, "limit to these files");
     context_cmd.add_flag("--callers", context_callers, "append calling references");
     context_cmd.add_flag("--references", context_references, "alias of --callers");
+    context_cmd.add_flag("--headings-only", context_headings_only, "print headers without bodies");
     context_cmd.callback([&] {
       std::cout << workspace.Context(context_terms, context_files,
-                                     context_callers || context_references) << '\n';
+                                     context_callers || context_references,
+                                     context_headings_only) << '\n';
     });
 
     std::string outline_target;
@@ -253,11 +267,17 @@ int main(int argc, char** argv) {
 
     std::vector<std::string> show_ids;
     bool show_json = false;
+    bool show_headers = false;
     auto& show_cmd = sub("show");
     show_cmd.add_option("IDS", show_ids, "role ids")->required();
     show_cmd.add_flag("--json", show_json, "emit JSON");
+    show_cmd.add_flag("--ids", show_headers, "print id and version headers only");
     show_cmd.callback([&] {
-      if (show_json) std::cout << rfl::json::write(workspace.ShowRoles(show_ids)) << '\n';
+      if (show_json && show_headers) {
+        throw std::invalid_argument("show accepts either --json or --ids, not both");
+      }
+      if (show_headers) std::cout << workspace.ShowHeaders(show_ids) << '\n';
+      else if (show_json) std::cout << rfl::json::write(workspace.ShowRoles(show_ids)) << '\n';
       else std::cout << workspace.Show(show_ids) << '\n';
     });
 
@@ -323,10 +343,14 @@ int main(int argc, char** argv) {
 
     bool apply_amend = false;
     bool apply_schema_help = false;
+    bool apply_dry_run = false;
+    bool apply_diff = false;
     std::optional<std::string> apply_check;
     auto& apply_cmd = sub("apply");
     apply_cmd.add_flag("--amend", apply_amend, "edit the saved failed batch");
     apply_cmd.add_option("--check", apply_check, "verify with a command while holding the lock");
+    apply_cmd.add_flag("--dry-run", apply_dry_run, "validate and report without writing");
+    apply_cmd.add_flag("--diff", apply_diff, "print a unified diff on stderr");
     apply_cmd.add_flag("--help", apply_schema_help, "print the JSON input schema");
     apply_cmd.allow_extras();
     apply_cmd.callback([&] {
@@ -338,11 +362,59 @@ int main(int argc, char** argv) {
         return;
       }
       if (!extras.empty()) {
-        throw std::invalid_argument("apply accepts only [--amend] [--check COMMAND]");
+        throw std::invalid_argument(
+            "apply accepts only [--amend] [--check COMMAND] [--dry-run] [--diff]");
+      }
+      if (apply_dry_run && apply_check.has_value()) {
+        throw std::invalid_argument(
+            "apply --dry-run cannot run --check; no files are written for it to verify");
       }
       const std::string input{std::istreambuf_iterator<char>(std::cin), {}};
       const auto edits = tfe::code::ParseApplyInput(input);
-      std::cout << rfl::json::write(workspace.Apply(edits, apply_check, apply_amend)) << '\n';
+      std::string diff;
+      const auto result = workspace.Apply(edits, apply_check, apply_amend, apply_dry_run,
+                                          apply_diff ? &diff : nullptr);
+      if (apply_diff && !diff.empty()) std::cerr << diff;
+      std::cout << rfl::json::write(result) << '\n';
+    });
+
+    std::string replace_pattern;
+    std::string replace_rewrite;
+    std::vector<std::string> replace_terms;
+    std::vector<std::string> replace_files;
+    std::string replace_prefix;
+    bool replace_all = false;
+    bool replace_dry_run = false;
+    bool replace_diff = false;
+    std::optional<std::string> replace_check;
+    auto& replace_cmd = sub("replace");
+    replace_cmd.add_option("PATTERN", replace_pattern, "RE2 regular expression")->required();
+    replace_cmd.add_option("--with", replace_rewrite, "RE2 rewrite; \\1 inserts a group")
+        ->required();
+    replace_cmd.add_option("QUERY", replace_terms, "literal id/text filters");
+    replace_cmd.add_option("--file", replace_files, "limit to these files");
+    replace_cmd.add_option("--prefix", replace_prefix, "limit to this role id prefix");
+    replace_cmd.add_flag("--all", replace_all, "replace in every role");
+    replace_cmd.add_flag("--dry-run", replace_dry_run, "validate and report without writing");
+    replace_cmd.add_flag("--diff", replace_diff, "print a unified diff on stderr");
+    replace_cmd.add_option("--check", replace_check, "verify with a command while holding the lock");
+    replace_cmd.callback([&] {
+      if (replace_dry_run && replace_check.has_value()) {
+        throw std::invalid_argument(
+            "replace --dry-run cannot run --check; no files are written for it to verify");
+      }
+      const auto result = workspace.Replace(
+          replace_pattern, replace_rewrite, replace_terms, replace_files, replace_prefix,
+          replace_all, replace_check, replace_dry_run, replace_diff);
+      if (replace_diff && !result.diff.empty()) std::cerr << result.diff;
+      ReplaceReceipt receipt;
+      receipt.changed = result.apply.changed;
+      receipt.checked = result.apply.checked;
+      receipt.dry_run = result.apply.dry_run;
+      receipt.passed = result.apply.passed;
+      receipt.roles = result.roles;
+      receipt.replacements = result.replacements;
+      std::cout << rfl::json::write(receipt) << '\n';
     });
 
     std::string add_parent;
@@ -428,6 +500,28 @@ int main(int argc, char** argv) {
       const std::string out = workspace.FormatStats(stats_json, stats_reset);
       std::cout << out;
       if (!out.ends_with('\n')) std::cout << '\n';
+    });
+
+    bool index_json = false;
+    bool index_rebuild = false;
+    auto& index_cmd = sub("index");
+    index_cmd.add_flag("--json", index_json, "emit JSON");
+    index_cmd.add_flag("--rebuild", index_rebuild, "republish the mirror into .tfe-code/db");
+    index_cmd.callback([&] {
+      const auto report = index_rebuild ? workspace.RebuildIndex() : workspace.InspectIndex();
+      if (index_json) {
+        std::cout << rfl::json::write(report) << '\n';
+        return;
+      }
+      std::cout << "Index:    " << report.mode << " (" << report.path << ")\n";
+      std::cout << "Roles:    " << report.roles << " in " << report.files << " files\n";
+      std::cout << "Size:     " << report.bytes << " bytes\n";
+      std::cout << "Store:    " << (report.store_present ? "present" : "absent") << ", "
+                << (report.store_matches_mirror
+                        ? "matches the project.json mirror"
+                        : "stale or unreadable; a read serves the mirror and the next write "
+                          "republishes the database")
+                << "\n";
     });
 
     bool render_write = false;

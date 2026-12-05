@@ -149,6 +149,8 @@ int RunShellCommand(const std::string& command, const std::filesystem::path& cwd
   if (child == 0) {
     RequireDirectoryChange(cwd);
     if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0) _exit(126);
+    execl("/bin/bash", "bash", "-o", "pipefail", "-c", command.c_str(),
+          static_cast<char*>(nullptr));
     execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
     _exit(127);
   }
