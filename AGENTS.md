@@ -16,7 +16,9 @@ for usage and `docs/architecture.md` for the two workflow contracts.
   and `native/cpp_import.cc` build roles from tree-sitter byte ranges;
   `native/render_project.cc` is the shared resolver used by both executables;
   `native/main.cc` only translates arguments, compact `#@` patch syntax, and JSON.
-  Do not put business logic in `main.cc`.
+  Do not put business logic in `main.cc`. The OS seams (`flock`/`LockFileEx`
+  workspace lock, terminal detection, process id/exit, and the `/bin/sh -c` /
+  `cmd.exe /d /s /c` check runner) live in `native/platform.{h,cc}`.
 - `src/tfengine_code/`: the legacy Python CLI for explicit `#@` templates.
 - `skills/tfengine-code/`: the agent workflow skill (`SKILL.md` for the fast
   3-step route, `workspace-admin.md` for setup/sync/recovery/JSON schema, and
@@ -61,23 +63,25 @@ through `tfe-code` (`context`, `show`, `outline`, `tree`, `search`,
 `prepare-batch`) and edit them only through `tfe-code` (`apply` compact `#@`
 patches or JSON batches, `add-role` / `move-role` / `delete-role`, `import` for
 new files, `sync` after external changes). Do not open managed files in a file
-tool and do not hand-edit them: load the `tfengine-code` skill first
-(`$tfengine-code` / `/tfengine-code`; ZCode installs it at
-`~/.zcode/skills/tfengine-code/SKILL.md`, Codex at
-`~/.agents/skills/tfengine-code/SKILL.md`; both mirror this repo's
-`skills/tfengine-code/` docs) and follow its route, via the CLI or the MCP tools
-served by `tfe-code serve --mcp`.
+tool and do not hand-edit them: load the skill as `@tfengine-code` first and
+follow its route, via the CLI or the MCP tools served by `tfe-code serve --mcp`.
+The skill is installed at `~/.zcode/skills/tfengine-code/SKILL.md` (ZCode) and
+`~/.agents/skills/tfengine-code/SKILL.md` (Codex); both mirror this repo's
+`skills/tfengine-code/` docs.
+
+Use `@tfengine-code` **with the ObjectBox index**: every `tfe-code` read and write
+must run with `TFE_CODE_INDEX=objectbox` (export it before interactive work), so
+the role tree is served from `.tfe-code/db` and not from the JSON mirror. After a
+batch lands, materialise the rendered sources with `tfe-code render --write`.
 
 Files outside the supported languages (`.py`, `.c`/`.cc`/`.cpp`/`.cxx`,
 `.h`/`.hpp`, `.ts`/`.tsx`/`.js`/`.jsx`, `.qml`, `.xml`, `.rs`, `.go`) cannot be role-edited:
 CMakeLists, manifests, markdown, and the `.tfe-codeignore` rules are edited
 directly. `.tfe-code/` state is never touched directly.
 
-Agent sessions standardise on the ObjectBox index: export
-`TFE_CODE_INDEX=objectbox` before interactive `tfe-code` work (the first
-successful write records it in `.tfe-code/index-mode`, so later commands follow
-it even without the variable), and materialise the rendered sources with
-`tfe-code render --write` after a batch lands.
+The ObjectBox index is sticky per workspace: the first successful write records
+it in `.tfe-code/index-mode`, so later commands follow it even without the
+variable.
 
 ## Two deliberately separate workflows
 
