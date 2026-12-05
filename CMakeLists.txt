@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(TFEngineCode VERSION 0.6.0 LANGUAGES C CXX)
+project(TFEngineCode VERSION 0.7.0 LANGUAGES C CXX)
 set(TEXTFOUNDRY_SOURCE_DIR "" CACHE PATH "TextFoundryEngine source checkout")
 if(NOT EXISTS "${TEXTFOUNDRY_SOURCE_DIR}/tf/renderer.h")
   message(FATAL_ERROR "Set TEXTFOUNDRY_SOURCE_DIR to a TextFoundryEngine checkout")
@@ -166,6 +166,7 @@ endif()
 add_library(tfe_code_core STATIC
   native/cli_help.cc
   native/cpp_import.cc
+  native/diff.cc
   native/go_import.cc
   native/hash.cc
   native/mcp_server.cc

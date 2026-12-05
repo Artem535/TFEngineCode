@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <numeric>
 #include <ranges>
 #include <regex>
 #include <set>
@@ -25,6 +26,7 @@
 #include <re2/re2.h>
 #include <rfl/json.hpp>
 
+#include "diff.h"
 #include "hash.h"
 #include "cpp_import.h"
 #include "go_import.h"
@@ -627,14 +629,17 @@ std::string ReceiptKey(const std::string& project,
   return Sha256(input);
 }
 
-// Returns the check command's exit status so callers can report it. A piped
-// shell command hides a failure behind the pipeline's own status, and an agent
-// that cannot see the code assumes the batch passed.
+// Returns the check command's exit status so callers can report it. Plain
+// `sh -c` reports only the last stage of a pipeline, so `build | tail -5`
+// passed while the build failed. Run under bash with pipefail when it exists;
+// the sh fallback keeps the historical behaviour on minimal systems.
 int RunCheck(const std::string& command, const std::filesystem::path& root) {
   const pid_t child = fork();
   if (child < 0) throw std::runtime_error("Cannot start check process");
   if (child == 0) {
     if (chdir(root.c_str()) != 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) _exit(126);
+    execl("/bin/bash", "bash", "-o", "pipefail", "-c", command.c_str(),
+          static_cast<char*>(nullptr));
     execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
     _exit(127);
   }
@@ -862,6 +867,112 @@ std::string FindParentRole(const Project& project, const std::string& child_id) 
     if (node.text.contains(token)) return id;
   }
   return "";
+}
+
+// A half-open byte range inside one role's text.
+struct TextSpan {
+  size_t begin = 0;
+  size_t end = 0;
+};
+
+const std::regex& PlaceholderPattern() {
+  static const std::regex pattern(R"(\{\{([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\}\})");
+  return pattern;
+}
+
+// The `{{child.id}}` references a replacement must never rewrite: those tokens
+// are the role tree itself, not source text.
+std::vector<TextSpan> PlaceholderSpans(const std::string& text) {
+  std::vector<TextSpan> spans;
+  for (auto it = std::sregex_iterator(text.begin(), text.end(), PlaceholderPattern());
+       it != std::sregex_iterator(); ++it) {
+    const size_t begin = static_cast<size_t>(it->position());
+    spans.push_back({begin, begin + static_cast<size_t>(it->length())});
+  }
+  return spans;
+}
+
+std::vector<std::string> PlaceholderTokens(const std::string& text) {
+  std::vector<std::string> tokens;
+  for (auto it = std::sregex_iterator(text.begin(), text.end(), PlaceholderPattern());
+       it != std::sregex_iterator(); ++it) {
+    tokens.push_back(it->str());
+  }
+  return tokens;
+}
+
+bool SpansOverlap(const TextSpan& a, const TextSpan& b) {
+  return a.begin < b.end && b.begin < a.end;
+}
+
+// Lines keep their trailing newline so concatenating a window reproduces the
+// role text byte for byte.
+std::vector<TextSpan> LineSpans(const std::string& text) {
+  std::vector<TextSpan> lines;
+  size_t start = 0;
+  while (start < text.size()) {
+    const size_t newline = text.find('\n', start);
+    if (newline == std::string::npos) {
+      lines.push_back({start, text.size()});
+      return lines;
+    }
+    lines.push_back({start, newline + 1});
+    start = newline + 1;
+  }
+  return lines;
+}
+
+size_t CountOccurrences(const std::string& text, const std::string& needle) {
+  size_t count = 0;
+  for (size_t at = text.find(needle); at != std::string::npos;
+       at = text.find(needle, at + needle.size())) {
+    ++count;
+  }
+  return count;
+}
+
+size_t LineAt(const std::vector<TextSpan>& lines, size_t offset) {
+  size_t low = 0;
+  size_t high = lines.size();
+  while (low < high) {
+    const size_t middle = low + (high - low) / 2;
+    if (lines[middle].end <= offset) low = middle + 1;
+    else high = middle;
+  }
+  return std::min(low, lines.size() - 1);
+}
+
+// Grow a match to whole lines until that exact text occurs once in the role, so
+// the fragment satisfies apply's exactly-once contract even when the match
+// itself (a colour literal, `true`, `0`) repeats. The whole role is always
+// unique, so the loop terminates.
+TextSpan UniqueWindow(const std::string& text, const std::vector<TextSpan>& lines,
+                      size_t begin, size_t end) {
+  if (lines.empty()) return {0, text.size()};
+  size_t first = LineAt(lines, begin);
+  size_t last = LineAt(lines, end == 0 ? 0 : end - 1);
+  while (true) {
+    const TextSpan window{lines[first].begin, lines[last].end};
+    if (CountOccurrences(text, text.substr(window.begin, window.end - window.begin)) == 1) {
+      return window;
+    }
+    if (first == 0 && last + 1 == lines.size()) return window;
+    if (first > 0) --first;
+    if (last + 1 < lines.size()) ++last;
+  }
+}
+
+uint64_t DirectoryBytes(const std::filesystem::path& directory) {
+  std::error_code error;
+  uint64_t total = 0;
+  for (auto it = std::filesystem::recursive_directory_iterator(directory, error);
+       !error && it != std::filesystem::recursive_directory_iterator(); it.increment(error)) {
+    std::error_code file_error;
+    if (!it->is_regular_file(file_error)) continue;
+    const auto size = it->file_size(file_error);
+    if (!file_error) total += size;
+  }
+  return total;
 }
 
 }  // namespace
@@ -1284,7 +1395,7 @@ ApplyResult Workspace::Commit(Snapshot before, Project candidate,
 
 ApplyResult Workspace::Apply(const std::vector<RoleEdit>& edits,
                              const std::optional<std::string>& check_command,
-                             bool amend) {
+                             bool amend, bool dry_run, std::string* diff) {
   if (!amend && edits.empty()) throw std::runtime_error("apply expects a nonempty edit batch");
   RecoverIfNeeded();
   Lock lock(StorePath("lock"));
@@ -1471,6 +1582,53 @@ ApplyResult Workspace::Apply(const std::vector<RoleEdit>& edits,
         throw std::runtime_error("Edit breaks syntax; nothing written: " + path);
       }
     }
+
+    if (dry_run || diff != nullptr) {
+      // The same view Commit would report: files missing on disk in ObjectBox
+      // mode are compared against their previously rendered bytes, not against
+      // an empty string.
+      std::map<std::string, std::string> before_rendered;
+      if (use_objectbox_) before_rendered = RenderFiles(before.project);
+      std::set<std::string> preview_changed = before.deleted_sources;
+      for (const auto& [path, bytes] : before.sources) {
+        (void)bytes;
+        if (!rendered.contains(path)) preview_changed.insert(path);
+      }
+      for (const auto& [path, bytes] : rendered) {
+        if (before.sources.contains(path)) {
+          if (before.sources.at(path) != bytes) preview_changed.insert(path);
+        } else if (!use_objectbox_ || !before_rendered.contains(path) ||
+                   before_rendered.at(path) != bytes) {
+          preview_changed.insert(path);
+        }
+      }
+      if (diff != nullptr) {
+        for (const auto& path : preview_changed) {
+          std::string old_bytes;
+          const auto on_disk = before.sources.find(path);
+          const auto previously_rendered = before_rendered.find(path);
+          if (on_disk != before.sources.end()) old_bytes = on_disk->second;
+          else if (previously_rendered != before_rendered.end()) old_bytes = previously_rendered->second;
+          std::string new_bytes;
+          const auto next = rendered.find(path);
+          if (next != rendered.end()) new_bytes = next->second;
+          *diff += UnifiedDiff(path, old_bytes, new_bytes);
+        }
+      }
+      if (dry_run) {
+        // Commit refuses a concurrent source change; a preview must not describe
+        // a state that could not be committed.
+        for (const auto& [path, bytes] : before.sources) {
+          if (ReadBinary(SafePath(root_, path)) != bytes) {
+            throw std::runtime_error("Concurrent source change; no files written: " + path);
+          }
+        }
+        ApplyResult preview;
+        preview.changed.assign(preview_changed.begin(), preview_changed.end());
+        preview.dry_run = true;
+        return preview;
+      }
+    }
     uint64_t patch_bytes = 0;
     for (const auto& edit : unique) {
       patch_bytes += edit.role.size() + edit.old.size() + edit.new_text.size();
@@ -1483,9 +1641,172 @@ ApplyResult Workspace::Apply(const std::vector<RoleEdit>& edits,
     std::filesystem::remove(draft_path, ec);
     return result;
   } catch (...) {
-    save_draft();
+    // A rejected preview must not overwrite the draft of the last real failed
+    // batch, which `apply --amend` may still be repairing.
+    if (!dry_run) save_draft();
     throw;
   }
+}
+
+ReplaceResult Workspace::Replace(const std::string& pattern, const std::string& rewrite,
+                                 const std::vector<std::string>& terms,
+                                 const std::vector<std::string>& files,
+                                 const std::string& prefix, bool all,
+                                 const std::optional<std::string>& check_command,
+                                 bool dry_run, bool want_diff) {
+  if (pattern.empty()) throw std::invalid_argument("replace expects a nonempty pattern");
+  if (all && (!terms.empty() || !files.empty() || !prefix.empty())) {
+    throw std::invalid_argument(
+        "replace accepts --all only without queries, --file or --prefix");
+  }
+  if (!all && terms.empty() && files.empty() && prefix.empty()) {
+    throw std::invalid_argument("replace needs a query, --file, --prefix or --all");
+  }
+  for (const auto& term : terms) {
+    if (term.empty()) throw std::invalid_argument("replace queries must be nonempty");
+  }
+  re2::RE2 expression(pattern);
+  if (!expression.ok()) {
+    throw std::invalid_argument("Invalid regular expression '" + pattern + "': " +
+                                expression.error());
+  }
+  std::string rewrite_error;
+  if (!expression.CheckRewriteString(rewrite, &rewrite_error)) {
+    throw std::invalid_argument("Invalid rewrite '" + rewrite + "': " + rewrite_error);
+  }
+
+  const auto snapshot = LoadConsistent();
+  std::set<std::string> scoped;
+  for (const auto& file : files) {
+    const auto found = snapshot.project.files.find(file);
+    if (found == snapshot.project.files.end()) {
+      throw std::runtime_error(UnknownFileMessage(snapshot.project, file));
+    }
+    const auto roles = RoleSubtree(snapshot.project, found->second.root);
+    scoped.insert(roles.begin(), roles.end());
+  }
+  const std::string descendants =
+      prefix.empty() || prefix.back() == '.' ? prefix : prefix + ".";
+  const int groups = 1 + expression.NumberOfCapturingGroups();
+
+  std::vector<RoleEdit> edits;
+  size_t replacements = 0;
+  for (const auto& [id, node] : snapshot.project.blocks) {
+    if (node.text.empty()) continue;
+    if (!scoped.empty() && !scoped.contains(id)) continue;
+    if (!prefix.empty() && id != prefix && !id.starts_with(descendants)) continue;
+    if (!terms.empty()) {
+      const bool matched = std::ranges::any_of(terms, [&](const std::string& term) {
+        return id.contains(term) || node.text.contains(term);
+      });
+      if (!matched) continue;
+    }
+
+    std::vector<TextSpan> matches;
+    std::vector<TextSpan> windows;
+    std::vector<std::string> rewritten;
+    const auto placeholders = PlaceholderSpans(node.text);
+    const auto lines = LineSpans(node.text);
+    size_t position = 0;
+    while (position < node.text.size()) {
+      std::vector<absl::string_view> sub(static_cast<size_t>(groups));
+      if (!expression.Match(node.text, position, node.text.size(), re2::RE2::UNANCHORED,
+                            sub.data(), groups)) {
+        break;
+      }
+      const size_t begin = static_cast<size_t>(sub[0].data() - node.text.data());
+      const size_t end = begin + sub[0].size();
+      if (end == begin) {
+        position = begin + 1;
+        continue;
+      }
+      position = end;
+      const TextSpan match_span{begin, end};
+      const bool in_reference = std::ranges::any_of(placeholders, [&](const TextSpan& span) {
+        return SpansOverlap(match_span, span);
+      });
+      if (in_reference) continue;
+      std::string replacement;
+      if (!expression.Rewrite(&replacement, rewrite, sub.data(), groups)) {
+        throw std::invalid_argument("Cannot apply rewrite '" + rewrite + "' to '" + pattern +
+                                    "'");
+      }
+      matches.push_back(match_span);
+      windows.push_back(UniqueWindow(node.text, lines, begin, end));
+      rewritten.push_back(std::move(replacement));
+    }
+    if (matches.empty()) continue;
+
+    std::vector<size_t> order(matches.size());
+    std::iota(order.begin(), order.end(), size_t{0});
+    // Sort by window start, not match start: windows can grow upwards, and the
+    // merge below must see every overlapping window next to its neighbour.
+    std::sort(order.begin(), order.end(), [&](size_t left, size_t right) {
+      if (windows[left].begin != windows[right].begin) {
+        return windows[left].begin < windows[right].begin;
+      }
+      return matches[left].begin < matches[right].begin;
+    });
+
+    std::vector<std::pair<std::string, std::string>> pairs;
+    size_t applied = 0;
+    size_t next = 0;
+    while (next < order.size()) {
+      size_t begin = windows[order[next]].begin;
+      size_t end = windows[order[next]].end;
+      std::vector<size_t> group{order[next]};
+      size_t probe = next + 1;
+      // Overlapping unique windows are applied as one fragment; separate
+      // windows stay separate so the batch remains readable.
+      while (probe < order.size() && windows[order[probe]].begin < end) {
+        begin = std::min(begin, windows[order[probe]].begin);
+        end = std::max(end, windows[order[probe]].end);
+        group.push_back(order[probe]);
+        ++probe;
+      }
+      std::sort(group.begin(), group.end(), [&](size_t left, size_t right) {
+        return matches[left].begin < matches[right].begin;
+      });
+      const std::string old = node.text.substr(begin, end - begin);
+      std::string updated;
+      size_t cursor = begin;
+      for (const size_t index : group) {
+        if (matches[index].begin < cursor || matches[index].end > end) {
+          throw std::runtime_error("replace window error in role " + id);
+        }
+        updated += node.text.substr(cursor, matches[index].begin - cursor);
+        updated += rewritten[index];
+        cursor = matches[index].end;
+      }
+      updated += node.text.substr(cursor, end - cursor);
+      if (updated != old) {
+        if (PlaceholderTokens(old) != PlaceholderTokens(updated)) {
+          throw std::runtime_error("Replacement would change role references in " + id +
+                                   "; rewrite the source text, not the {{child}} tokens");
+        }
+        applied += group.size();
+        pairs.emplace_back(old, updated);
+      }
+      next = probe;
+    }
+    if (pairs.empty()) continue;
+
+    RoleEdit edit;
+    edit.role = id;
+    edit.expected_version = node.version;
+    edit.replace = std::move(pairs);
+    edits.push_back(std::move(edit));
+    replacements += applied;
+  }
+
+  if (edits.empty()) throw std::runtime_error("replace matched no roles");
+
+  ReplaceResult result;
+  result.roles = edits.size();
+  result.replacements = replacements;
+  result.apply = Apply(std::move(edits), check_command, false, dry_run,
+                       want_diff ? &result.diff : nullptr);
+  return result;
 }
 
 Receipt Workspace::Check(const std::string& command) {
@@ -1609,6 +1930,18 @@ std::string Workspace::Show(const std::vector<std::string>& ids) {
     if (!f.empty()) touched_files.push_back(f);
   }
   RecordTelemetry("show", TotalSourceBytes(snapshot.sources, touched_files), out.size());
+  return out;
+}
+
+std::string Workspace::ShowHeaders(const std::vector<std::string>& ids) {
+  const auto snapshot = LoadConsistent();
+  std::string out;
+  for (const auto& id : ids) {
+    const auto resolved = TryResolveRoleId(snapshot.project, id);
+    if (!resolved.error.empty()) throw std::runtime_error(resolved.error);
+    const auto& node = snapshot.project.blocks.at(resolved.id);
+    out += "#@ " + resolved.id + " [v:" + node.version.substr(0, 12) + "]\n";
+  }
   return out;
 }
 
@@ -1796,7 +2129,7 @@ std::string Workspace::PrepareBatch(const std::vector<std::string>& terms,
 
 std::string Workspace::Context(const std::vector<std::string>& terms,
                                const std::vector<std::string>& files,
-                               bool include_callers) {
+                               bool include_callers, bool headings_only) {
   if (terms.empty() && files.empty()) {
     throw std::invalid_argument("context expects queries, --file, or both");
   }
@@ -1915,6 +2248,11 @@ std::string Workspace::Context(const std::vector<std::string>& terms,
       const std::string alias = ShortestRoleAlias(snapshot.project, id);
       std::string header = "#@ " + alias + " [v:" + node.version.substr(0, 12) + "]";
       if (id == root_id) header += " [file: " + path + "]";
+
+      if (headings_only) {
+        append_section(header, "");
+        continue;
+      }
 
       const auto children = RoleChildren(node);
       if (children.empty()) {
@@ -2492,6 +2830,62 @@ std::string Workspace::FormatStats(bool json, bool reset) {
     }
   }
   return out.str();
+}
+
+IndexReport Workspace::InspectIndex() {
+  RecoverIfNeeded();
+  const auto snapshot = LoadConsistent();
+  IndexReport report;
+  report.mode = IndexMode();
+  report.roles = snapshot.project.blocks.size();
+  report.files = snapshot.project.files.size();
+  if (use_objectbox_) {
+    report.path = ".tfe-code/db";
+    report.bytes = DirectoryBytes(ObjectBoxDir());
+    if (std::filesystem::exists(ObjectBoxDir())) {
+      ObjectBoxRoleStore store(ObjectBoxDir());
+      report.store_present = store.Exists();
+      if (report.store_present) {
+        try {
+          report.store_matches_mirror =
+              Sha256(Serialize(store.Load())) == snapshot.state.project_hash;
+        } catch (const std::exception&) {
+          // An unreadable store is exactly the unhealthy state this reports;
+          // reads keep serving the mirror and the next write rebuilds it.
+          report.store_matches_mirror = false;
+        }
+      }
+    }
+    if (!report.store_present) report.store_matches_mirror = false;
+  } else {
+    report.path = ".tfe-code/project.json";
+    report.store_present = std::filesystem::exists(StorePath("project.json"));
+    std::error_code error;
+    report.bytes = report.store_present
+                       ? static_cast<uint64_t>(std::filesystem::file_size(
+                             StorePath("project.json"), error))
+                       : 0;
+    if (error) report.bytes = 0;
+    // The mirror is authoritative in JSON mode, so it is healthy by definition.
+    report.store_matches_mirror = report.store_present;
+  }
+  return report;
+}
+
+IndexReport Workspace::RebuildIndex() {
+  RecoverIfNeeded();
+  {
+    Lock lock(StorePath("lock"));
+    const auto snapshot = LoadConsistent(false);
+    if (!use_objectbox_) {
+      throw std::runtime_error(
+          "The json index is authoritative; nothing to rebuild (set "
+          "TFE_CODE_INDEX=objectbox to use .tfe-code/db)");
+    }
+    SyncObjectBoxIndex(snapshot.project);
+    PersistIndexMode();
+  }
+  return InspectIndex();
 }
 
 ApplyResult Workspace::Watch(int timeout_ms, bool once) {
