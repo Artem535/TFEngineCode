@@ -117,6 +117,8 @@ jobs:
 
       - name: Configure CMake
         shell: pwsh
+        env:
+          VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}/vcpkg-bincache,readwrite"
         run: |
           # Let CMake pick the installed Visual Studio generator: windows-latest
           # images have moved to Visual Studio 2026, and the multi-config layout
@@ -140,4 +142,4 @@ jobs:
           ) | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $binary) { throw "tfe-code.exe not found under build" }
           $env:TFE_CODE_NATIVE = $binary
-          ctest --test-dir build -C Release --output-on-failure
+          ctest --test-dir build -C Release --timeout 120 --output-on-failure

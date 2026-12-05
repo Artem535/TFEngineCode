@@ -120,6 +120,8 @@ jobs:
       - name: Configure CMake (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}/vcpkg-bincache,readwrite"
         run: |
           # Pick the installed Visual Studio generator instead of pinning a
           # version: windows-latest images move between VS 2022 and VS 2026.
@@ -152,7 +154,7 @@ jobs:
           ) | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $binary) { throw "tfe-code.exe not found under build" }
           $env:TFE_CODE_NATIVE = $binary
-          ctest --test-dir build -C Release --output-on-failure
+          ctest --test-dir build -C Release --timeout 120 --output-on-failure
 
       - name: Package Release
         if: runner.os != 'Windows'
