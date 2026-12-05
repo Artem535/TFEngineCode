@@ -109,7 +109,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cmake -B build -G "Visual Studio 17 2022" -A x64 `
+          # Pick the installed Visual Studio generator instead of pinning a
+          # version: windows-latest images move between VS 2022 and VS 2026.
+          cmake -B build `
+            -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DTEXTFOUNDRY_SOURCE_DIR="$env:GITHUB_WORKSPACE/TextFoundryEngine"
 
@@ -128,9 +131,16 @@ jobs:
       - name: Run CTests (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          TFE_CODE_NATIVE: ${{ github.workspace }}\build\Release\tfe-code.exe
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: |
+          # The Visual Studio generator writes to build\Release; a single-config
+          # generator (Ninja) writes to build\. Resolve either layout.
+          $binary = @(
+            "$env:GITHUB_WORKSPACE\build\Release\tfe-code.exe",
+            "$env:GITHUB_WORKSPACE\build\tfe-code.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $binary) { throw "tfe-code.exe not found under build" }
+          $env:TFE_CODE_NATIVE = $binary
+          ctest --test-dir build -C Release --output-on-failure
 
       - name: Package Release
         if: runner.os != 'Windows'
@@ -157,7 +167,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build\Release\tfe-code.exe dist\
+          $binary = @(
+            "$env:GITHUB_WORKSPACE\build\Release\tfe-code.exe",
+            "$env:GITHUB_WORKSPACE\build\tfe-code.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $binary) { throw "tfe-code.exe not found under build" }
+          Copy-Item $binary dist\
           Copy-Item build\_deps\objectbox-download-src\lib\objectbox.dll dist\
 
           # Verify binary execution in an isolated directory.

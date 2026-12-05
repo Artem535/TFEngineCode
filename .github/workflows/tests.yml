@@ -107,7 +107,11 @@ jobs:
       - name: Configure CMake
         shell: pwsh
         run: |
-          cmake -B build -G "Visual Studio 17 2022" -A x64 `
+          # Let CMake pick the installed Visual Studio generator: windows-latest
+          # images have moved to Visual Studio 2026, and the multi-config layout
+          # (`build\Release`) is what the test and packaging steps expect.
+          cmake -B build `
+            -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DTEXTFOUNDRY_SOURCE_DIR="$env:GITHUB_WORKSPACE/TextFoundryEngine"
 
@@ -116,6 +120,13 @@ jobs:
 
       - name: Run Native CTests
         shell: pwsh
-        env:
-          TFE_CODE_NATIVE: ${{ github.workspace }}\build\Release\tfe-code.exe
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: |
+          # The Visual Studio generator writes to build\Release; a single-config
+          # generator (Ninja) writes to build\. Resolve either layout.
+          $binary = @(
+            "$env:GITHUB_WORKSPACE\build\Release\tfe-code.exe",
+            "$env:GITHUB_WORKSPACE\build\tfe-code.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $binary) { throw "tfe-code.exe not found under build" }
+          $env:TFE_CODE_NATIVE = $binary
+          ctest --test-dir build -C Release --output-on-failure
