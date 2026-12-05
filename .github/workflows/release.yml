@@ -32,7 +32,9 @@ jobs:
             os: macos-15
             shared_ext: dylib
           - target: x86_64-pc-windows-msvc
-            os: windows-latest
+            # windows-latest ships Visual Studio 2026 (MSVC 14.52), whose
+            # headers reject reflectcpp 0.25's view_t alias; VS 2022 works.
+            os: windows-2022
             shared_ext: dll
 
     steps:
@@ -76,9 +78,9 @@ jobs:
           # Bump the vcpkg-bincache-vN prefix to invalidate stale package archives,
           # e.g. after a runner image or compiler change. Keys are per OS and
           # architecture, and the CI workflow uses the same key so both share it.
-          key: vcpkg-bincache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-bincache-v1-${{ runner.os == 'Windows' && 'Windows-2022' || runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            vcpkg-bincache-v1-${{ runner.os }}-${{ runner.arch }}-
+            vcpkg-bincache-v1-${{ runner.os == 'Windows' && 'Windows-2022' || runner.os }}-${{ runner.arch }}-
 
       - name: Install vcpkg Dependencies
         if: runner.os != 'Windows'
@@ -104,7 +106,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/vcpkg-bincache
-          key: vcpkg-bincache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-bincache-v1-${{ runner.os == 'Windows' && 'Windows-2022' || runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
 
       - name: Configure CMake
         if: runner.os != 'Windows'

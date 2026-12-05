@@ -68,7 +68,9 @@ jobs:
 
   windows-native:
     name: Windows (MSVC) Native CI
-    runs-on: windows-latest
+    # Pin the VS 2022 image: windows-latest now ships Visual Studio 2026
+    # (MSVC 14.52), whose headers reject reflectcpp 0.25's view_t alias.
+    runs-on: windows-2022
     steps:
       - name: Checkout TFEngineCode
         uses: actions/checkout@v4
@@ -86,9 +88,9 @@ jobs:
           path: ${{ runner.temp }}/vcpkg-bincache
           # Shares the key scheme with the release workflow; bump the prefix to
           # invalidate stale package archives after a runner or compiler change.
-          key: vcpkg-bincache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-bincache-v1-Windows-2022-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            vcpkg-bincache-v1-${{ runner.os }}-${{ runner.arch }}-
+            vcpkg-bincache-v1-Windows-2022-${{ runner.arch }}-
 
       - name: Install vcpkg Dependencies
         shell: pwsh
@@ -104,7 +106,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/vcpkg-bincache
-          key: vcpkg-bincache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-bincache-v1-Windows-2022-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
 
       - name: Set up Python
         # The fast-route suite drives `apply --check` through the Python
