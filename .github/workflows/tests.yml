@@ -97,6 +97,15 @@ jobs:
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-windows
 
+      - name: Save vcpkg binary cache
+        # Save before the build so a later failure still warms the next run:
+        # actions/cache's own post step is skipped when a job fails.
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: vcpkg-bincache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+
       - name: Set up Python
         # The fast-route suite drives `apply --check` through the Python
         # interpreter, which is `python` on Windows.
