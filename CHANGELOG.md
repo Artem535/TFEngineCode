@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
 
 ### Windows build
 - The native CLI now builds with MSVC x64. `native/platform.{h,cc}` isolates the
