@@ -81,9 +81,9 @@ In default JSON mode, managed source files are authoritative:
 - Simultaneous source and index changes fail as a conflict for user resolution.
 
 Rule of thumb: **external edit → `sync`; new file → `import`; then read the
-receipt's `degraded` list.** Both commands print a JSON receipt, so
-`tfe-code sync --json` / `tfe-code import PATH --json` is the machine form; the
-default import summary also prints up to five degraded paths.
+receipt's `degraded` list.** `sync` always prints a JSON receipt;
+`tfe-code import PATH --json` is its machine form, and the default import
+summary also prints up to five degraded paths.
 
 ### Degraded roles: cause, risk, recovery
 
@@ -98,23 +98,23 @@ disappears; `apply` still works on the `.file` role as plain text, but the
 syntax guard that protects structurally imported files does not apply (the file
 is already degraded).
 
-Diagnose with the `degraded` array of `import --json`/`sync --json`, with
+Diagnose with the `degraded` array of `import --json`/`sync`, with
 `tfe-code outline FILE` (a single role means the file was not cut), or with
 `tfe-code ls FILE` (a degraded file has no child roles). Recover the fine
-structure by making the file parse and re-importing it:
+structure by making the file parse and syncing it:
 
 ```bash
-# after fixing the syntax (or the .ts extension)
-tfe-code import path/to/file.cpp   # replaces the existing roles for this path
-# or, for a file edited on disk:
+# after fixing the syntax (or the .ts extension) on disk
 tfe-code sync
 tfe-code outline path/to/file.cpp  # expect class/function roles again
 ```
 
-`import` of an already managed path re-imports it (the lossless byte check still
-applies); `sync` re-imports every changed file the same way. A file that must
-keep Qt macros will stay degraded by design — edit its `.file` role, or exclude
-it from the managed tree.
+`sync` re-imports every changed file (the lossless byte check still applies) and
+its receipt's `degraded` array shrinks to `[]` when the file parses. Importing a
+managed path with *unchanged* bytes re-cuts it, which matters only after a
+grammar/tool update; after an on-disk edit, `import` refuses with "Source
+changed; run sync". A file that must keep Qt macros will stay degraded by design
+— edit its `.file` role, or exclude it from the managed tree.
 
 In `TFE_CODE_INDEX=objectbox` mode, the role tree lives in `.tfe-code/db` and
 source files are rendered output (`tfe-code render --write` materialises any
@@ -176,11 +176,11 @@ constant, a changed call shape), do not hand-build one `#@` fragment per site.
 ```bash
 # 1. Review: no writes; the unified diff goes to stderr and the JSON receipt
 #    (roles, replacements, changed, dry_run) to stdout.
-tfe-code replace '#[0-9A-Fa-f]{6}' --with 'Theme.panel' \
+tfe-code replace '"#[0-9A-Fa-f]{6}"' --with 'Theme.panelBackground' \
   --file src/Panel.qml --dry-run --diff
 
 # 2. Land it, with the check inside the same lock.
-tfe-code replace '#[0-9A-Fa-f]{6}' --with 'Theme.panel' \
+tfe-code replace '"#[0-9A-Fa-f]{6}"' --with 'Theme.panelBackground' \
   --file src/Panel.qml --check 'bash check.sh'
 ```
 
@@ -294,8 +294,9 @@ intact; the missing half is making the value available to QML.
    `qmlRegisterSingletonInstance` requires that the instance outlive the QML
    engine and share its thread affinity; it cannot be mixed with a module whose
    other types are registered by `qt_add_qml_module`.
-2. Replace the literals in the QML roles with `Theme.panelBackground` (use
-   `replace ... --file src/Panel.qml`), then add `import Theme 1.0` to the QML
+2. Replace the literals in the QML roles with `Theme.panelBackground`. Match the
+   surrounding quotes in PATTERN (`'"#[0-9A-Fa-f]{6}"'`) so the result is a
+   binding, not a string; then add `import Theme 1.0` to the QML
    file role (the `.file` role holds the imports; `context --file src/Panel.qml
    --headings-only` shows its target).
 3. Verify with the real build (`apply --check 'cmake --build build'`) and, when

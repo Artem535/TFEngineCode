@@ -375,7 +375,7 @@ std::vector<CommandDoc> BuildDocs() {
                    "reviewed diff is the same edit that lands. Checks run with pipefail when "
                    "bash is available, but an explicit `set -euo pipefail` script is clearer."};
   replace.examples = {"tfe-code replace 'oldName' --with 'newName' --all --dry-run --diff",
-                      "tfe-code replace '#[0-9A-Fa-f]{6}' --with 'Theme.panel' "
+                      "tfe-code replace '\"#[0-9A-Fa-f]{6}\"' --with 'Theme.panel' "
                       "--file src/Panel.qml",
                       "tfe-code replace 'emit\\((\\w+)\\)' --with 'emit(\\1, level)' "
                       "--file src/bus.cpp"};
