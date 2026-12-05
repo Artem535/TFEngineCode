@@ -185,6 +185,9 @@ jobs:
           ) | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $binary) { throw "tfe-code.exe not found under build" }
           Copy-Item $binary dist\
+          # vcpkg's x64-windows triplet is dynamic: app-local deployment drops
+          # every dependent DLL next to the executable, so ship the whole set.
+          Copy-Item (Join-Path (Split-Path $binary) "*.dll") dist\ -Force
           Copy-Item build\_deps\objectbox-download-src\lib\objectbox.dll dist\
 
           # Verify binary execution in an isolated directory.

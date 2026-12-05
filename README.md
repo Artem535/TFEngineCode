@@ -40,9 +40,11 @@ files in the same directory.
 
 The shell installer is POSIX-only. Download `tfe-code-x86_64-pc-windows-msvc.zip` from the
 [latest release](https://github.com/Artem535/TFEngineCode/releases/latest), extract it to a
-directory of your choice, and add that directory to `PATH`. Keep `objectbox.dll` next to
-`tfe-code.exe`: the binary resolves the ObjectBox runtime relative to itself, exactly like
-the Linux and macOS archives.
+directory of your choice, and add that directory to `PATH`. Keep the bundled
+`objectbox.dll` and the other runtime DLLs next to `tfe-code.exe`: the binary resolves the
+ObjectBox runtime relative to itself, exactly like the Linux and macOS archives. The
+archive links the MSVC runtime dynamically, so install the Microsoft Visual C++
+2015-2022 Redistributable (x64) if it is not already present.
 
 Or via Homebrew (macOS & Linux):
 ```bash

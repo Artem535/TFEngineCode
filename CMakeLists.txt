@@ -159,6 +159,16 @@ target_compile_definitions(phoenix_mcp_stdio
   PUBLIC PXM_WITH_OTEL=0)
 target_link_libraries(phoenix_mcp_stdio PUBLIC
   reflectcpp::reflectcpp Folly::folly spdlog::spdlog hfsm2::hfsm2)
+if(WIN32)
+  # folly's exported target omits the Boost libraries its own config already
+  # finds, so MSVC reports unresolved boost::detail::* symbols from folly's
+  # PThread shim. Relink the components folly-config.cmake declares.
+  foreach(boost_component context filesystem program_options regex thread)
+    if(TARGET Boost::${boost_component})
+      target_link_libraries(phoenix_mcp_stdio PUBLIC Boost::${boost_component})
+    endif()
+  endforeach()
+endif()
 if(NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   target_link_libraries(phoenix_mcp_stdio PUBLIC atomic)
 endif()
