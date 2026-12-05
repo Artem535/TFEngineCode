@@ -43,6 +43,8 @@ struct State {
 struct ApplyResult {
   std::vector<std::string> changed;
   bool checked = false;
+  // True for a preview: validations and rendering ran, nothing was written.
+  bool dry_run = false;
   bool passed = true;
   // Structural operations surface what they created or moved so callers see
   // the final ids even when the role tree changed without a rewrite.
@@ -51,6 +53,29 @@ struct ApplyResult {
   // Source files whose tree-sitter parse has ERROR nodes (Qt macros, for
   // example) import as one whole-file role; these are their workspace paths.
   std::vector<std::string> degraded;
+};
+
+// Outcome of a mechanical replacement across roles. `roles` counts the role
+// edits the pattern produced and `replacements` the individual matches; the
+// nested ApplyResult carries the files that changed (or would change).
+struct ReplaceResult {
+  ApplyResult apply;
+  size_t roles = 0;
+  size_t replacements = 0;
+  std::string diff;
+};
+
+// Health of the active role index. In ObjectBox mode `store_matches_mirror` is
+// false when .tfe-code/db disagrees with the project.json recovery mirror; a
+// read still serves the mirror, and the next write republishes the database.
+struct IndexReport {
+  std::string mode;
+  std::string path;
+  uint64_t roles = 0;
+  uint64_t files = 0;
+  uint64_t bytes = 0;
+  bool store_present = false;
+  bool store_matches_mirror = true;
 };
 
 struct CommandStats {
@@ -109,6 +134,10 @@ class Workspace {
   std::string Outline(const std::string& target, int depth, bool relative = false);
   std::string Tree(const std::string& target);
   std::string Show(const std::vector<std::string>& ids);
+  // `#@ role [v:HASH]` headers only. The 12-char prefix is enough for `apply`,
+  // and the result is what an agent needs before an edit when the full body
+  // (or `show --json`) would cost far more than the hash itself.
+  std::string ShowHeaders(const std::vector<std::string>& ids);
   std::string FindRole(const std::string& file, const std::string& name);
   std::map<std::string, Node> ShowRoles(const std::vector<std::string>& ids);
   // With ids_only the result is one `id: matching line` per role, like
@@ -128,9 +157,11 @@ class Workspace {
   // aliases and 12-char version prefixes, and 1-line summaries of omitted siblings.
   // When `include_callers` is true, appends one-line calling references across
   // other roles in the project for matched symbols.
+  // With `headings_only` the selection is identical but only the `#@` headers
+  // are printed, which is the cheap way to collect patch targets.
   std::string Context(const std::vector<std::string>& terms,
                       const std::vector<std::string>& files = {},
-                      bool include_callers = false);
+                      bool include_callers = false, bool headings_only = false);
 
   // The cheap map a caller needs before any role command.
   // With no target it lists the managed file paths, one per line, like `find`.
@@ -141,9 +172,26 @@ class Workspace {
   // every managed file whose path starts with `path_prefix`, its role tree in
   // outline order. A pure read; no telemetry is recorded.
   std::vector<TuiFileRow> TuiSnapshot(const std::string& path_prefix = "");
+  // With `dry_run` the batch goes through the same version, fragment and syntax
+  // validation and is rendered, but nothing is written and no check command
+  // runs. A non-null `diff` receives the unified diff of the files that would
+  // change, for both previews and real batches.
   ApplyResult Apply(const std::vector<RoleEdit>& edits,
                     const std::optional<std::string>& check_command,
-                    bool amend = false);
+                    bool amend = false, bool dry_run = false,
+                    std::string* diff = nullptr);
+  // Mechanical RE2 replacement across the roles selected by any of `terms`
+  // (literal substrings of an id or its text), `files`, `prefix`, or `all`.
+  // Each match is widened to the smallest unique line window so it satisfies
+  // apply's exactly-once contract; windows that overlap are merged. Matches
+  // inside `{{child}}` references are never touched. The batch is applied
+  // atomically with the usual version guards and optional check command.
+  ReplaceResult Replace(const std::string& pattern, const std::string& rewrite,
+                        const std::vector<std::string>& terms,
+                        const std::vector<std::string>& files,
+                        const std::string& prefix, bool all,
+                        const std::optional<std::string>& check_command,
+                        bool dry_run, bool want_diff);
   ApplyResult AddRole(const std::string& parent_target,
                       const std::string& name,
                       const std::string& text,
@@ -167,6 +215,12 @@ class Workspace {
   // CLI prints it to stderr once.
   std::string IndexNotice() const { return index_notice_; }
   Receipt Check(const std::string& command);
+  // Index diagnostics: active mode, store path and size, role/file counts, and
+  // whether the ObjectBox store still matches the project.json mirror.
+  IndexReport InspectIndex();
+  // Force a republish of the mirror into .tfe-code/db. A usage error in JSON
+  // mode, where project.json is authoritative and there is nothing to rebuild.
+  IndexReport RebuildIndex();
   ApplyResult Sync();
   ApplyResult Watch(int timeout_ms = 0, bool once = false);
 

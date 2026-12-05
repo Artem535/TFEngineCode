@@ -509,6 +509,67 @@ class NativeImportedWorkspace(unittest.TestCase):
                              f"{sys.executable} -c \"from pkg.a import first; assert first() == 'changed'\"")
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
 
+    def test_codemod_dry_run_headers_and_index(self):
+        (self.cwd / "app.py").write_text(
+            'BACKGROUND = "#101820"\n\n\ndef paint():\n    return "#101820"\n')
+        self.assertEqual(self.call("import", "app.py").returncode, 0)
+
+        headers = self.call("show", "app.paint", "--ids")
+        self.assertEqual(headers.returncode, 0, headers.stdout + headers.stderr)
+        self.assertIn("#@ app.paint [v:", headers.stdout)
+        self.assertNotIn("return", headers.stdout)
+        self.assertNotEqual(self.call("show", "app.paint", "--ids", "--json").returncode, 0)
+
+        headings = self.call("context", "--file", "app.py", "--headings-only")
+        self.assertEqual(headings.returncode, 0, headings.stdout + headings.stderr)
+        self.assertIn("#@ app.file", headings.stdout)
+        self.assertNotIn("BACKGROUND =", headings.stdout)
+
+        before = (self.cwd / "app.py").read_bytes()
+        dry = self.call("replace", "#101820", "--with", "THEME", "--file", "app.py",
+                        "--dry-run", "--diff")
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        receipt = json.loads(dry.stdout)
+        self.assertTrue(receipt["dry_run"])
+        self.assertEqual(receipt["replacements"], 2)
+        self.assertEqual(receipt["changed"], ["app.py"])
+        self.assertIn('-BACKGROUND = "#101820"', dry.stderr)
+        self.assertEqual((self.cwd / "app.py").read_bytes(), before)
+
+        applied = self.call("replace", "#101820", "--with", "THEME", "--file", "app.py")
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertEqual(json.loads(applied.stdout)["replacements"], 2)
+        self.assertIn('BACKGROUND = "THEME"', (self.cwd / "app.py").read_text())
+        after = (self.cwd / "app.py").read_bytes()
+
+        current = self.show("app.paint")
+        payload = json.dumps({"edits": [{"role": "app.paint",
+                                         "expected_version": current["version"],
+                                         "old": 'return "THEME"', "new": 'return "OTHER"'}]})
+        preview = self.call("apply", "--dry-run", "--diff", text=payload)
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertTrue(json.loads(preview.stdout)["dry_run"])
+        self.assertIn('+    return "OTHER"', preview.stderr)
+        self.assertEqual((self.cwd / "app.py").read_bytes(), after)
+
+        index = self.call("index", "--json")
+        self.assertEqual(index.returncode, 0, index.stderr)
+        report = json.loads(index.stdout)
+        self.assertEqual(report["mode"], "json")
+        self.assertEqual(report["files"], 1)
+        self.assertTrue(report["store_matches_mirror"])
+        self.assertNotEqual(self.call("index", "--rebuild").returncode, 0)
+
+        stale = self.show("app.paint")
+        failing = json.dumps({"edits": [{"role": "app.paint",
+                                         "expected_version": stale["version"],
+                                         "old": 'return "THEME"', "new": 'return "NOPE"'}]})
+        piped = self.call("apply", "--check", "false | tail -1", text=failing)
+        if Path("/bin/bash").exists():
+            self.assertNotEqual(piped.returncode, 0)
+            self.assertIn("Check failed", piped.stderr)
+            self.assertEqual((self.cwd / "app.py").read_bytes(), after)
+
     def test_search_file_returns_editable_role_without_other_files(self):
         (self.cwd / "pkg").mkdir()
         (self.cwd / "pkg/a.py").write_text("def target():\n    return 'needle'\n")

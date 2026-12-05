@@ -148,17 +148,19 @@ the JSON input schema.
 | `tfe-code help [COMMAND]` | Print the grouped command index or one command's arguments, options, examples and exit codes || `tfe-code ignore` | Create `.tfe-codeignore` without overwriting existing rules |
 | `tfe-code import PATH... [--json] [--verbose]` | Import or re-import files/directories with a byte-exact render check; one-line summary by default, full JSON with `--json` |
 | `tfe-code ls [FILE_OR_ROLE_OR_PREFIX]` | List managed files or direct children by local name |
-| `tfe-code context [QUERY...] [--file FILE]... [--references]` | Read compact selective context (module headers + matched roles with short aliases and 12-hex versions, plus cross-file callers) |
+| `tfe-code context [QUERY...] [--file FILE]... [--references] [--headings-only]` | Read compact selective context (module headers + matched roles with short aliases and 12-hex versions, plus cross-file callers); `--headings-only` omits the bodies |
 | `tfe-code outline [FILE_OR_ROLE] [--depth N]` | Inspect the role hierarchy |
 | `tfe-code tree FILE_OR_ROLE` | Read a complete subtree with versions |
-| `tfe-code show ROLE... [--json]` | Read roles and current versions |
+| `tfe-code show ROLE... [--json] [--ids]` | Read roles and current versions; `--ids` prints only `#@ role [v:HASH]` headers |
 | `tfe-code search QUERY... [--prefix PREFIX] [--file FILE] [--ids] [--regex]` | Find roles by literal or RE2 regex ID/text matches |
-| `tfe-code apply [--amend] [--check COMMAND]` | Atomically apply a compact `#@` patch or JSON edit batch |
+| `tfe-code apply [--amend] [--check COMMAND] [--dry-run] [--diff]` | Atomically apply a compact `#@` patch or JSON edit batch; `--dry-run` validates and renders without writing, `--diff` prints the unified diff on stderr |
+| `tfe-code replace PATTERN --with REWRITE [QUERY...] [--file FILE]... [--prefix P] [--all] [--dry-run] [--diff] [--check COMMAND]` | RE2 codemod across roles: unique fragments, `{{child}}` references untouched, atomic and version-guarded |
 | `tfe-code add-role PARENT_ROLE NEW_ROLE_NAME [TARGET_CHILD_ROLE] [--before\|--after]` | Add a new role node into the AST role tree |
 | `tfe-code move-role SOURCE_ROLE DEST_PARENT_ROLE [TARGET_CHILD_ROLE] [--before\|--after]` | Move a role node to a new parent or sibling position |
 | `tfe-code delete-role ROLE_ID` | Delete a role node and update parent references |
 | `tfe-code watch [--timeout-ms N] [--once]` | Real-time cross-platform background file watcher (`efsw` on `inotify` / `kqueue`) |
-| `tfe-code sync` | Re-import external file edits and reconcile renames/deletions |
+| `tfe-code sync` | Re-import external file edits and reconcile renames/deletions; its receipt lists degraded files |
+| `tfe-code index [--json] [--rebuild]` | Inspect the active index mode, store size and store-vs-mirror health; `--rebuild` republishes `.tfe-code/db` in ObjectBox mode |
 | `tfe-code stats [--json] [--reset] [--tui]` | Report token economy telemetry and savings (or render an interactive per-command chart with `--tui`) |
 | `tfe-code render [--write]` | Verify and return managed source (or materialise missing/changed files with `--write`) |
 | `tfe-code tui [PATH_PREFIX]` | Interactive read-only browser: file list, collapsible role tree with versions, role bodies, `/` search, live refresh on external edits (requires a terminal) |

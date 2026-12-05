@@ -8,7 +8,8 @@ description: Setup, ignore rules, real-time file watch, external sync, structura
 Read this file only when importing a workspace for the first time, configuring
 `.tfe-codeignore`, running background real-time synchronization (`watch`),
 reconciling edits made outside `tfe-code`, using structural role operations,
-measuring token economy via `stats`, using raw JSON batches, or recovering
+running a bulk/codemod replacement, recovering a degraded role, measuring token
+economy via `stats`, inspecting the index, using raw JSON batches, or recovering
 from an interrupted command.
 
 ## Supported Languages
@@ -79,6 +80,42 @@ In default JSON mode, managed source files are authoritative:
   `tfe-code import PATH...`.
 - Simultaneous source and index changes fail as a conflict for user resolution.
 
+Rule of thumb: **external edit → `sync`; new file → `import`; then read the
+receipt's `degraded` list.** Both commands print a JSON receipt, so
+`tfe-code sync --json` / `tfe-code import PATH --json` is the machine form; the
+default import summary also prints up to five degraded paths.
+
+### Degraded roles: cause, risk, recovery
+
+A file degrades to exactly one `<stem>.file` role holding its exact bytes when
+its tree-sitter parse contains ERROR nodes. Common causes: Qt macros without a
+preprocessor (`Q_OBJECT`, `emit`, `Q_ARG(int, 2)`), a half-written `.qml`/`.xml`
+file, and `.ts` colliding with Qt Linguist XML. This is a parse fact, not a flag:
+there is no `--force`, and re-importing the same broken bytes degrades again.
+
+Risk: `context`/`show` for that role print the whole file, so the token saving
+disappears; `apply` still works on the `.file` role as plain text, but the
+syntax guard that protects structurally imported files does not apply (the file
+is already degraded).
+
+Diagnose with the `degraded` array of `import --json`/`sync --json`, with
+`tfe-code outline FILE` (a single role means the file was not cut), or with
+`tfe-code ls FILE` (a degraded file has no child roles). Recover the fine
+structure by making the file parse and re-importing it:
+
+```bash
+# after fixing the syntax (or the .ts extension)
+tfe-code import path/to/file.cpp   # replaces the existing roles for this path
+# or, for a file edited on disk:
+tfe-code sync
+tfe-code outline path/to/file.cpp  # expect class/function roles again
+```
+
+`import` of an already managed path re-imports it (the lossless byte check still
+applies); `sync` re-imports every changed file the same way. A file that must
+keep Qt macros will stay degraded by design — edit its `.file` role, or exclude
+it from the managed tree.
+
 In `TFE_CODE_INDEX=objectbox` mode, the role tree lives in `.tfe-code/db` and
 source files are rendered output (`tfe-code render --write` materialises any
 unwritten files on disk; `apply` materialises changed files automatically).
@@ -128,6 +165,162 @@ Each entry uses either `"old"`/`"new"` or `"replace": [{"old": ..., "new": ...}]
 accepts the full 64-hex SHA-256 or a unique `>=8`-hex prefix; `role` accepts the
 full role ID or a unique dotted suffix. `tfe-code prepare-batch [QUERY...] [--file FILE]...`
 emits a pre-populated JSON batch template when programmatic JSON editing is needed.
+
+## Bulk Refactors and Codemods
+
+For a mechanical edit repeated across many roles (colour literals, a renamed
+constant, a changed call shape), do not hand-build one `#@` fragment per site.
+`replace` does the mechanical part, then hands the batch to the same atomic
+`apply` path:
+
+```bash
+# 1. Review: no writes; the unified diff goes to stderr and the JSON receipt
+#    (roles, replacements, changed, dry_run) to stdout.
+tfe-code replace '#[0-9A-Fa-f]{6}' --with 'Theme.panel' \
+  --file src/Panel.qml --dry-run --diff
+
+# 2. Land it, with the check inside the same lock.
+tfe-code replace '#[0-9A-Fa-f]{6}' --with 'Theme.panel' \
+  --file src/Panel.qml --check 'bash check.sh'
+```
+
+`PATTERN` is a RE2 expression and `--with` is an RE2 rewrite (`\1` inserts a
+capture group). Select roles with literal `QUERY` terms (id or text), repeatable
+`--file`, `--prefix`, or `--all` (exclusive with the filters). The filters are
+intersected.
+
+How it stays safe:
+
+- each match is widened to the smallest unique line window, so a repeated token
+  inside one role still satisfies apply's exactly-once contract; overlapping
+  windows are merged into one fragment;
+- matches inside `{{child}}` role references are skipped, and a rewrite that
+  would add or remove such a token is rejected;
+- the whole batch is version-guarded and atomic: one stale role rolls back every
+  file, and `--check` runs while the lock is held;
+- `--diff` also works on a real run, printing the reviewed diff before the
+  batch lands.
+
+For a rename, first see the call sites: `tfe-code context OLD_NAME --callers`
+appends one-line references from other roles, and `tfe-code search OLD_NAME
+--ids --regex` is the compact list. Pass the same query to `replace` so only
+those roles are edited. Renaming a *role id* is structural, not textual: use
+`tfe-code move-role ROLE NEW_NAME` (it updates the parent's `{{...}}` reference);
+`replace` deliberately never rewrites those tokens.
+
+When the replacement needs real logic (look a value up, generate a name), use
+`prepare-batch` as the escape hatch. It emits the current role, version and full
+dedented text; fill `new` in that JSON and pipe it to `apply`:
+
+```bash
+tfe-code prepare-batch 'QColor(' --file src/Panel.qml > batch.json
+python3 - batch.json > patched.json <<'PY'
+import json, re, sys
+payload = json.load(open(sys.argv[1]))
+pattern = re.compile(r'QColor\("#[0-9A-Fa-f]{6}"\)')
+edits = []
+for edit in payload["edits"]:
+    new = pattern.sub("Theme.panel", edit["old"])
+    if new != edit["old"]:
+        edit["new"] = new
+        edits.append(edit)
+print(json.dumps({"edits": edits}))
+PY
+tfe-code apply --check 'bash check.sh' < patched.json
+```
+
+Do not bypass the CLI by rewriting a managed file directly: the source hash no
+longer matches the index, and the next `show`/`apply` stops with "run sync".
+If you must edit outside, run `tfe-code sync` and read the roles again.
+
+## Cheap Role Versions
+
+An edit header needs a version, not a body. Use the cheapest call that returns
+one:
+
+```bash
+tfe-code show src/Panel.qml.panelBackground --ids   # #@ role [v:HASH] only
+tfe-code context panelBackground --headings-only    # same headers for a selection
+tfe-code show ROLE --json                           # full 64-hex + text, when needed
+tfe-code prepare-batch QUERY --file FILE            # role + version + text per match
+```
+
+`context` prints 12-char prefixes and `show --json` the full hash; `apply`
+accepts either (any unique `>=8`-hex prefix). `context --file FILE` with no
+query returns the whole role tree of that file, which is the one-call way to
+assemble a patch for it; add `--headings-only` to get just the targets.
+
+## Dry Runs, Diffs and Check Commands
+
+`apply --dry-run` and `replace --dry-run` run the same version, fragment and
+syntax validation as the real batch, render the files, and stop before writing.
+The receipt contains `"dry_run": true`; `--diff` prints a unified diff
+(`--- a/path`, `@@`, `-`/`+`) on stderr and works with or without `--dry-run`.
+A dry run pairs with a real run: versions do not change when nothing is written.
+`--dry-run` cannot be combined with `--check`, because the check would inspect
+the unmodified sources.
+
+Checks run under `bash -o pipefail` when bash is available, falling back to
+`sh -c`, so a failing stage in a pipeline fails the check instead of being
+hidden by `tail`. Still avoid `|| true`, `; true` and a swallowed stderr: the
+portable and explicit form is a script with `set -euo pipefail` (on Windows,
+check `errorlevel`). Never check with `build | tail -5`.
+
+## QML Literals to a C++ Singleton
+
+QML roles are property-level, so a literal replacement leaves each property
+intact; the missing half is making the value available to QML.
+
+1. Add the C++ type in its own role (or a header/class role), with a `Q_PROPERTY`
+   per token:
+   ```cpp
+   class Theme : public QObject {
+     Q_OBJECT
+     QML_ELEMENT
+     QML_SINGLETON
+     Q_PROPERTY(QColor panelBackground READ panelBackground CONSTANT)
+    public:
+     QColor panelBackground() const { return QColor(0x10, 0x18, 0x20); }
+   };
+   ```
+   With `qt_add_qml_module` the `QML_ELEMENT`/`QML_SINGLETON` macros are enough.
+   Without a QML module, register procedurally instead:
+   ```cpp
+   // allocate before the engine so the singleton outlives it
+   Theme theme;
+   QQmlEngine engine;
+   qmlRegisterSingletonInstance("Theme", 1, 0, "Theme", &theme);
+   ```
+   `qmlRegisterSingletonInstance` requires that the instance outlive the QML
+   engine and share its thread affinity; it cannot be mixed with a module whose
+   other types are registered by `qt_add_qml_module`.
+2. Replace the literals in the QML roles with `Theme.panelBackground` (use
+   `replace ... --file src/Panel.qml`), then add `import Theme 1.0` to the QML
+   file role (the `.file` role holds the imports; `context --file src/Panel.qml
+   --headings-only` shows its target).
+3. Verify with the real build (`apply --check 'cmake --build build'`) and, when
+   available, the QML test runner. Read the QML files back with
+   `tfe-code context --file src/Panel.qml` to assemble the final patch.
+
+## ObjectBox Index Diagnostics
+
+The ObjectBox store at `.tfe-code/db` is the working index; `.tfe-code/project.json`
+is its recovery mirror. Inspect the mode, the store size, role/file counts and
+whether the database still matches the mirror:
+
+```bash
+tfe-code index          # human summary
+tfe-code index --json   # {mode,path,roles,files,bytes,store_present,store_matches_mirror}
+tfe-code index --rebuild
+```
+
+A stale or unreadable store is not fatal: reads serve the mirror and the next
+write republishes the database, so `store_matches_mirror: false` usually just
+means "the next write will fix it". `--rebuild` does it immediately; in JSON
+mode (`mode: "json"`) `project.json` is authoritative, so `--rebuild` is a usage
+error. `stats` reports the active mode with the token telemetry; `index` reports
+health. Interruption recovery rebuilds the store from the mirror; it is not a
+byte-level restore of the database.
 
 ## Interruption Recovery
 

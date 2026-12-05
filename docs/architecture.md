@@ -49,7 +49,7 @@ imported file. It returns roles with versions and changes no receipts.
 `context` selects matching roles across the workspace (or named `--file` paths),
 emits enclosing `.file` and class headers alongside matched leaf bodies using the
 shortest unambiguous dotted role suffix and 12-hex version prefixes, and summarises
-omitted unchanged siblings without dumping their bodies (and appends one-line `# Callers:` references across the project when `--callers` is passed). `role FILE NAME` selects a
+omitted unchanged siblings without dumping their bodies (and appends one-line `# Callers:` references across the project when `--callers` is passed). `--headings-only` keeps the same selection but prints only the headers; `show --ids` is the equivalent for explicit role IDs. `role FILE NAME` selects a
 unique role in that file by exact role ID or dotted suffix and returns its text and
 version; missing or ambiguous names fail.
 
@@ -72,7 +72,13 @@ batches and compact `#@ role [v:HASH]` `<<< ... === ... >>>` patch documents,
 validates every role in one pass (reporting all mismatches together with target role
 aliases and current short versions), and persists a rejected or check-failed batch in
 `.tfe-code/last_failed_batch.json` so `apply --amend` can update or `[drop]` individual
-roles without re-sending unchanged entries.
+roles without re-sending unchanged entries. `tfe-code replace` is the bulk codemod
+front end: it matches RE2 in role text, widens each match to the smallest unique line
+fragment, merges overlapping fragments, skips `{{child}}` references, and submits the
+result as an ordinary apply batch, so version checks, syntax validation and atomic
+rollback are unchanged. `apply --dry-run` and `replace --dry-run` run the same
+validation and render without writing source, state, index or draft; `--diff` prints a
+line diff on stderr.
 
 A batch renders and parses all candidate files before writing. Changed sources,
 project, and state are written through same-directory temporary files and rename.
@@ -89,10 +95,13 @@ crashes, not OS/power-loss durability or external check-command side effects. Th
 lock serializes native writers and source hashes are checked again before commit.
 
 `apply --check COMMAND` and `check COMMAND` execute the trusted command in a
-child shell rooted at the consumer workspace. The receipt key covers the
-project, all managed sources, and command. Any accepted source/index change
-invalidates an unrelated receipt. Checks are real consumer tests, not a sandbox
-or a proof of runtime correctness.
+child shell rooted at the consumer workspace. On POSIX the child prefers
+`/bin/bash -o pipefail -c` and falls back to `/bin/sh -c`, so a failing stage in
+a pipeline fails the check instead of being hidden by the last command's status;
+`|| true`, `; true` and swallowed stderr can still mask a failure. The receipt key
+covers the project, all managed sources, and command. Any accepted source/index
+change invalidates an unrelated receipt. Checks are real consumer tests, not a
+sandbox or a proof of runtime correctness.
 
 ## ObjectBox index (`TFE_CODE_INDEX=objectbox`)
 
@@ -119,7 +128,10 @@ the pre-batch rendered tree even when `src/` was initially unmaterialised, so an
 logically modified paths. When `project.json` is present it is loaded first, and the
 stored tree is served only if its serialised hash equals `state.project_hash`; on
 disagreement the mirror wins and is republished into the store, so a stale index
-is never presented as the current tree.
+is never presented as the current tree. `tfe-code index` reports the active mode,
+store path and size, role/file counts, and whether the store still matches the
+mirror; `index --rebuild` republishes the mirror immediately (a usage error in
+JSON mode, where `project.json` is authoritative).
 
 `ObjectBoxRoleStore::Save` publishes an entire batch inside one
 `obx::Transaction`, so a failure part-way through leaves the store unchanged and

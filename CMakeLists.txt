@@ -166,6 +166,7 @@ endif()
 add_library(tfe_code_core STATIC
   native/cli_help.cc
   native/cpp_import.cc
+  native/diff.cc
   native/go_import.cc
   native/hash.cc
   native/mcp_server.cc

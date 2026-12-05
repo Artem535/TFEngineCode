@@ -184,7 +184,8 @@ std::vector<CommandDoc> BuildDocs() {
   auto sync = Doc("sync", "Workspace", "Reconcile external source edits with the role tree.",
                   "sync",
                   "Reconcile source files edited outside the CLI with the role tree. Prints a "
-                  "JSON receipt; ambiguous renames are rejected rather than guessed.");
+                  "JSON receipt; ambiguous renames are rejected rather than guessed, and its "
+                  "`degraded` array names files that fell back to a single whole-file role.");
   sync.examples = {"tfe-code sync"};
   docs.push_back(sync);
 
@@ -198,6 +199,19 @@ std::vector<CommandDoc> BuildDocs() {
   watch.examples = {"tfe-code watch", "tfe-code watch --once --timeout-ms 500"};
   docs.push_back(watch);
 
+  auto index = Doc("index", "Workspace", "Inspect or rebuild the role index.",
+                   "index [--json] [--rebuild]",
+                   "Report the active index mode, store path and size, role and file counts, "
+                   "and whether the ObjectBox store matches the `project.json` recovery mirror. "
+                   "A stale store is served from the mirror and republished by the next write; "
+                   "`--rebuild` does it immediately. In JSON mode `project.json` is authoritative, "
+                   "so `--rebuild` is a usage error.");
+  index.options = {{"--json", "Emit JSON."},
+                   {"--rebuild", "Republish the mirror into .tfe-code/db."},
+                   HelpFlag()};
+  index.examples = {"tfe-code index", "tfe-code index --json", "tfe-code index --rebuild"};
+  docs.push_back(index);
+
   auto ls = Doc("ls", "Read", "List files and roles under a target.",
                 "ls [TARGET]",
                 "List the files and roles under a file, role or package prefix. With no target, "
@@ -208,17 +222,21 @@ std::vector<CommandDoc> BuildDocs() {
   docs.push_back(ls);
 
   auto context = Doc("context", "Read", "Select roles with their headers and callers.",
-                     "context [QUERY...] [--file FILE]... [--callers]",
+                     "context [QUERY...] [--file FILE]... [--callers] [--headings-only]",
                      "Select roles matching literal terms and print them with their enclosing "
                      "headers and versions. `--callers` appends one-line references from across "
-                     "the project, so an edit can see its call sites.");
+                     "the project, so an edit can see its call sites. `--headings-only` keeps "
+                     "the same selection but prints only the headers, for assembling a patch "
+                     "without reading bodies.");
   context.arguments = {{"[QUERY...]", "Literal terms to match; repeatable."}};
   context.options = {{"--file FILE", "Limit to roles reachable from this file. Repeatable."},
                      {"--callers", "Append one-line caller references."},
                      {"--references", "Alias of --callers."},
+                     {"--headings-only", "Print headers without role bodies."},
                      HelpFlag()};
   context.examples = {"tfe-code context apply --file native/workspace.cc",
-                      "tfe-code context \"role id\" --callers"};
+                      "tfe-code context \"role id\" --callers",
+                      "tfe-code context --file src/Panel.qml --headings-only"};
   docs.push_back(context);
 
   auto outline = Doc("outline", "Read", "Print a compact role outline.",
@@ -243,14 +261,19 @@ std::vector<CommandDoc> BuildDocs() {
   docs.push_back(tree);
 
   auto show = Doc("show", "Read", "Print exact role text and versions.",
-                  "show IDS... [--json]",
+                  "show IDS... [--json] [--ids]",
                   "Print the exact text and version of one or more roles. The first line is a "
                   "`#@ role [version:HASH]` header that `apply` accepts directly, so the output "
-                  "can be edited in place and piped back.");
+                  "can be edited in place and piped back. `--ids` prints only the "
+                  "`#@ role [v:HASH]` headers: the cheap way to collect edit targets without "
+                  "paying for bodies.");
   show.arguments = {{"IDS...", "Role ids; repeatable.", true}};
-  show.options = {{"--json", "Emit structured JSON instead of text."}, HelpFlag()};
+  show.options = {{"--json", "Emit structured JSON instead of text."},
+                  {"--ids", "Print id and version headers only, with no role bodies."},
+                  HelpFlag()};
   show.examples = {"tfe-code show src.geometry.clamp",
-                   "tfe-code show src.geometry.clamp --json"};
+                   "tfe-code show src.geometry.clamp --json",
+                   "tfe-code show src.geometry.clamp --ids"};
   docs.push_back(show);
 
   auto role = Doc("role", "Read", "Look up one role in a file.",
@@ -304,22 +327,59 @@ std::vector<CommandDoc> BuildDocs() {
   docs.push_back(prepare);
 
   auto apply = Doc("apply", "Edit", "Apply a compact patch or JSON edit batch.",
-                   "apply [--amend] [--check COMMAND]",
+                   "apply [--amend] [--check COMMAND] [--dry-run] [--diff]",
                    "Read a compact `#@ role [v:HASH]` patch or a JSON edit batch from stdin and "
                    "apply it atomically. Every edit must match exactly once in the role and carry "
-                   "the current version; a failed batch is saved so `--amend` can retry it.");
+                   "the current version; a failed batch is saved so `--amend` can retry it. "
+                   "`--dry-run` runs the same validation and rendering but writes nothing, and "
+                   "`--diff` prints a unified diff of the affected files on stderr.");
   apply.options = {{"--amend", "Edit the saved failed batch instead of a fresh one."},
                    {"--check COMMAND",
                     "Run this command while the workspace lock is held; a failure rolls the "
                     "batch back."},
+                   {"--dry-run", "Validate and report without writing or running the check."},
+                   {"--diff", "Print the unified diff on stderr."},
                    {"--help", "Print the JSON input schema instead of this page."}};
   apply.notes = {"Send fragments, not whole role bodies: one role may carry several "
                  "`<<< old === new >>>` blocks, and byte-identical duplicate entries collapse "
-                 "silently. `tfe-code apply help` prints the same JSON schema as `--help`."};
+                 "silently. `tfe-code apply help` prints the same JSON schema as `--help`.",
+                 "Check commands run under `bash -o pipefail` when it is available (fallback "
+                 "`sh`), so a failing stage in a pipeline fails the check. Still avoid masking "
+                 "with `|| true` or `;`; a script with `set -euo pipefail` is explicit and "
+                 "portable."};
   apply.examples = {"tfe-code apply < patch.txt",
                     "tfe-code apply --check \"ctest --test-dir build\" < batch.json",
+                    "tfe-code apply --dry-run --diff < batch.json",
                     "tfe-code apply --amend < fixes.patch"};
   docs.push_back(apply);
+
+  auto replace = Doc("replace", "Edit", "Replace a pattern across roles.",
+                     "replace PATTERN --with REWRITE [QUERY...] [--file FILE]... "
+                     "[--prefix PREFIX] [--all] [--dry-run] [--diff] [--check COMMAND]",
+                     "Replace every RE2 match in the selected roles in one atomic, "
+                     "version-guarded batch. Each match is widened to the smallest unique line "
+                     "fragment so it satisfies the exactly-once contract, overlapping fragments "
+                     "are merged, and `{{child}}` references are never rewritten. Select roles "
+                     "with literal QUERY terms, `--file`, `--prefix`, or `--all`; `--dry-run` "
+                     "writes nothing and `--diff` prints the review diff on stderr.");
+  replace.arguments = {{"PATTERN", "RE2 regular expression to find.", true},
+                       {"[QUERY...]", "Literal id/text filters; repeatable."}};
+  replace.options = {{"--with REWRITE", "RE2 rewrite; \\1 inserts a capture group."},
+                     {"--file FILE", "Limit to roles reachable from this file. Repeatable."},
+                     {"--prefix PREFIX", "Limit to this role id prefix."},
+                     {"--all", "Replace in every role; cannot be combined with filters."},
+                     {"--dry-run", "Validate and report without writing."},
+                     {"--diff", "Print the unified diff on stderr."},
+                     {"--check COMMAND", "Verify with a command while holding the lock."}};
+  replace.notes = {"A dry run and a real batch validate versions and syntax identically, so a "
+                   "reviewed diff is the same edit that lands. Checks run with pipefail when "
+                   "bash is available, but an explicit `set -euo pipefail` script is clearer."};
+  replace.examples = {"tfe-code replace 'oldName' --with 'newName' --all --dry-run --diff",
+                      "tfe-code replace '#[0-9A-Fa-f]{6}' --with 'Theme.panel' "
+                      "--file src/Panel.qml",
+                      "tfe-code replace 'emit\\((\\w+)\\)' --with 'emit(\\1, level)' "
+                      "--file src/bus.cpp"};
+  docs.push_back(replace);
 
   auto add = Doc("add-role", "Edit", "Insert a new role under a parent.",
                  "add-role PARENT NAME [TARGET_CHILD_ROLE] [--after|--before SIBLING]",
@@ -371,7 +431,9 @@ std::vector<CommandDoc> BuildDocs() {
   check.arguments = {{"COMMAND...", "Command and arguments; passed through verbatim.", true}};
   check.notes = {"Everything after `check` is the command line. Dash options belong to that "
                  "command, so `check bash -c true` works and `--help` is not intercepted here; use "
-                 "`tfe-code help check` for this page."};
+                 "`tfe-code help check` for this page.",
+                 "The command runs under `bash -o pipefail` when available (fallback `sh`), so a "
+                 "failing stage in a pipeline fails the check; `|| true` still masks a failure."};
   check.examples = {"tfe-code check bash -c true",
                     "tfe-code check cmake --build build --parallel"};
   docs.push_back(check);
