@@ -1,8 +1,5 @@
 // `tui` dashboard data contracts: the structured TuiSnapshot feeds the FTXUI
 // dashboard, and the binary degrades to a usage error without a terminal.
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -12,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "test_platform.h"
 #include "tui.h"
 #include "workspace.h"
 
@@ -45,22 +43,8 @@ struct Result {
 // code without involving a shell parser for the arguments themselves.
 Result Run(const fs::path& root, const fs::path& binary,
            const std::vector<std::string>& args) {
-  const auto out_path = root / ".tfe-code-test.stdout";
-  const auto err_path = root / ".tfe-code-test.stderr";
-  std::string command = "cd " + Quote(root.string()) + " && " + Quote(binary.string());
-  for (const auto& arg : args) command += " " + Quote(arg);
-  command += " </dev/null";
-  command += " >" + Quote(out_path.string()) + " 2>" + Quote(err_path.string());
-  const int status = std::system(command.c_str());
-  Result result;
-  result.code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-  std::ifstream out_stream(out_path, std::ios::binary);
-  result.out = {std::istreambuf_iterator<char>(out_stream), {}};
-  std::ifstream err_stream(err_path, std::ios::binary);
-  result.err = {std::istreambuf_iterator<char>(err_stream), {}};
-  fs::remove(out_path);
-  fs::remove(err_path);
-  return result;
+  const auto child = tfe::test::RunProcess(binary, args, root);
+  return Result{child.code, child.out, child.err};
 }
 
 int main() {

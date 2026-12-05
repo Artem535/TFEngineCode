@@ -24,7 +24,7 @@ Supports **Python** (`.py`), **C/C++** (`.cc`, `.cpp`, `.cxx`, `.c`, `.h`, `.hpp
 
 ## Installation
 
-### 1. Install CLI binary (Linux x86_64 / ARM64, macOS Apple Silicon)
+### 1. Install CLI binary (Linux x86_64 / ARM64, macOS Apple Silicon, Windows x86_64)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Artem535/TFEngineCode/main/install.sh | sh
@@ -35,6 +35,16 @@ The Linux binaries are dynamically linked and require glibc >= 2.38 with libstdc
 GCC 13 or newer (Ubuntu 24.04+, Fedora 39+); build from source on older distributions.
 They resolve the bundled `libobjectbox.so` relative to the `tfe-code` binary, so keep both
 files in the same directory.
+
+#### Windows (x86_64)
+
+The shell installer is POSIX-only. Download `tfe-code-x86_64-pc-windows-msvc.zip` from the
+[latest release](https://github.com/Artem535/TFEngineCode/releases/latest), extract it to a
+directory of your choice, and add that directory to `PATH`. Keep the bundled
+`objectbox.dll` and the other runtime DLLs next to `tfe-code.exe`: the binary resolves the
+ObjectBox runtime relative to itself, exactly like the Linux and macOS archives. The
+archive links the MSVC runtime dynamically, so install the Microsoft Visual C++
+2015-2022 Redistributable (x64) if it is not already present.
 
 Or via Homebrew (macOS & Linux):
 ```bash

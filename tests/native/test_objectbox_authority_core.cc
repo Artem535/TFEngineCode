@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "test_platform.h"
 #include "workspace.h"
 
 namespace fs = std::filesystem;
@@ -33,7 +34,7 @@ int main() {
   const std::string source = "def one():\n    return 1\n";
   Write(root / "pkg/one.py", source);
 
-  setenv("TFE_CODE_INDEX", "objectbox", 1);
+  tfe::test::SetEnv("TFE_CODE_INDEX", "objectbox");
   {
     tfe::code::Workspace workspace(root);
     workspace.Import({"pkg/one.py"});
@@ -64,8 +65,8 @@ int main() {
     Expect(workspace.Materialize().empty(), "materialise rewrote an identical file");
   }
 
-  unsetenv("TFE_CODE_INDEX");
-  fs::remove_all(root);
+  tfe::test::UnsetEnv("TFE_CODE_INDEX");
+  tfe::test::RemoveTree(root);
   std::cout << "objectbox_authority_tests passed\n";
   return 0;
 }

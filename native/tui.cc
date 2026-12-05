@@ -1,6 +1,6 @@
 #include "tui.h"
 
-#include <unistd.h>
+#include "platform.h"
 
 #include <algorithm>
 #include <chrono>
@@ -71,7 +71,7 @@ std::string RoleRowsText(const TuiFileRow& file) {
 }
 
 int RunTui(Workspace& workspace, const std::string& path_prefix) {
-  if (!isatty(fileno(stdin)) || !isatty(fileno(stdout))) {
+  if (!platform::IsTerminal(0) || !platform::IsTerminal(1)) {
     std::cerr << "tui requires an interactive terminal on stdin and stdout\n";
     return 2;
   }

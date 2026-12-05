@@ -103,6 +103,17 @@ covers the project, all managed sources, and command. Any accepted source/index
 change invalidates an unrelated receipt. Checks are real consumer tests, not a
 sandbox or a proof of runtime correctness.
 
+Platform-specific behaviour lives in `native/platform.{h,cc}`: the exclusive
+workspace lock (`flock` on POSIX, `LockFileEx` on Windows), interactive-terminal
+detection with Windows virtual-terminal enabling, the process id and immediate
+exit used by the crash-injection hook, and the check runner (`/bin/sh -c` on
+POSIX, `cmd.exe /d /s /c` on Windows; both merge the child's stderr into its
+stdout). Linux and macOS behaviour is unchanged. The C++ suites reach the same
+contracts through `tests/native/test_platform.h`, which re-executes itself for
+crash-injection children instead of `fork()`ing, so the split suites run
+unchanged on Windows; the legacy opt-in `workspace_tests` suite remains
+POSIX-only.
+
 ## ObjectBox index (`TFE_CODE_INDEX=objectbox`)
 
 Setting `TFE_CODE_INDEX=objectbox` moves the role tree into the engine's ObjectBox

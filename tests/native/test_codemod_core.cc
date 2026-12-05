@@ -129,9 +129,11 @@ int main() {
   // A pipeline in the check command must not hide a failing stage behind the
   // status of `tail`. bash's pipefail makes `false | tail -1` exit 1; the sh
   // fallback cannot, so the assertion is limited to systems with bash.
+  // Import the extra file on every platform so the index count below stays
+  // stable; only the pipefail assertion is POSIX/bash specific.
+  Write(root / "checked.py", "def value():\n    return 1\n");
+  workspace.Import({"checked.py"});
   if (fs::exists("/bin/bash")) {
-    Write(root / "checked.py", "def value():\n    return 1\n");
-    workspace.Import({"checked.py"});
     tfe::code::RoleEdit checked_edit;
     checked_edit.role = "checked.value";
     checked_edit.expected_version = workspace.LoadProject().blocks.at("checked.value").version;

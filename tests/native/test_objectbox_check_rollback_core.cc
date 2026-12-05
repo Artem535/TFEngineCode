@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "test_platform.h"
 #include "workspace.h"
 
 namespace fs = std::filesystem;
@@ -29,7 +30,7 @@ int main() {
   const std::string original = "def one():\n    return 1\n";
   Write(root / "pkg/one.py", original);
 
-  setenv("TFE_CODE_INDEX", "objectbox", 1);
+  tfe::test::SetEnv("TFE_CODE_INDEX", "objectbox");
   {
     tfe::code::Workspace workspace(root);
     workspace.Import({"pkg/one.py"});
@@ -49,7 +50,7 @@ int main() {
     Expect(project.blocks.contains(role), "database did not serve the imported role");
     const auto version = project.blocks.at(role).version;
     try {
-      (void)workspace.Apply({{role, version, "return 1", "return 2"}}, std::string("false"));
+      (void)workspace.Apply({{role, version, "return 1", "return 2"}}, std::string("exit 1"));
     } catch (const std::exception&) {
       rejected = true;
     }
@@ -64,8 +65,8 @@ int main() {
            "a rejected batch left its edit published in the database");
   }
 
-  unsetenv("TFE_CODE_INDEX");
-  fs::remove_all(root);
+  tfe::test::UnsetEnv("TFE_CODE_INDEX");
+  tfe::test::RemoveTree(root);
   std::cout << "objectbox_check_rollback_tests passed\n";
   return 0;
 }

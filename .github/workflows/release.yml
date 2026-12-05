@@ -31,6 +31,11 @@ jobs:
           - target: aarch64-apple-darwin
             os: macos-15
             shared_ext: dylib
+          - target: x86_64-pc-windows-msvc
+            # windows-latest ships Visual Studio 2026 (MSVC 14.52), whose
+            # headers reject reflectcpp 0.25's view_t alias; VS 2022 works.
+            os: windows-2022
+            shared_ext: dll
 
     steps:
       - name: Checkout TFEngineCode
@@ -57,6 +62,7 @@ jobs:
           brew install cmake ninja pkg-config autoconf automake libtool
 
       - name: Setup vcpkg
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           if [ -z "$VCPKG_INSTALLATION_ROOT" ] || [ ! -x "$VCPKG_INSTALLATION_ROOT/vcpkg" ]; then
@@ -72,18 +78,38 @@ jobs:
           # Bump the vcpkg-bincache-vN prefix to invalidate stale package archives,
           # e.g. after a runner image or compiler change. Keys are per OS and
           # architecture, and the CI workflow uses the same key so both share it.
-          key: vcpkg-bincache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-bincache-v1-${{ runner.os == 'Windows' && 'Windows-2022' || runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            vcpkg-bincache-v1-${{ runner.os }}-${{ runner.arch }}-
+            vcpkg-bincache-v1-${{ runner.os == 'Windows' && 'Windows-2022' || runner.os }}-${{ runner.arch }}-
 
       - name: Install vcpkg Dependencies
+        if: runner.os != 'Windows'
         shell: bash
         env:
           VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}/vcpkg-bincache,readwrite"
         run: |
           "$VCPKG_INSTALLATION_ROOT/vcpkg" install
 
+      - name: Install vcpkg Dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}/vcpkg-bincache,readwrite"
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-windows
+
+      - name: Save vcpkg binary cache (Windows)
+        # Save before the build so a later failure still warms the next run:
+        # actions/cache's own post step is skipped when a job fails.
+        if: runner.os == 'Windows'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: vcpkg-bincache-v1-${{ runner.os == 'Windows' && 'Windows-2022' || runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+
       - name: Configure CMake
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           cmake -B build -G Ninja \
@@ -91,13 +117,47 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
             -DTEXTFOUNDRY_SOURCE_DIR="$GITHUB_WORKSPACE/TextFoundryEngine"
 
+      - name: Configure CMake (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}/vcpkg-bincache,readwrite"
+        run: |
+          # Pick the installed Visual Studio generator instead of pinning a
+          # version: windows-latest images move between VS 2022 and VS 2026.
+          cmake -B build `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DTEXTFOUNDRY_SOURCE_DIR="$env:GITHUB_WORKSPACE/TextFoundryEngine"
+
       - name: Build tfe-code & tests
+        if: runner.os != 'Windows'
         run: cmake --build build --parallel
 
+      - name: Build tfe-code & tests (Windows)
+        if: runner.os == 'Windows'
+        run: cmake --build build --config Release --parallel
+
       - name: Run CTests
+        if: runner.os != 'Windows'
         run: ctest --test-dir build --output-on-failure
 
+      - name: Run CTests (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The Visual Studio generator writes to build\Release; a single-config
+          # generator (Ninja) writes to build\. Resolve either layout.
+          $binary = @(
+            "$env:GITHUB_WORKSPACE\build\Release\tfe-code.exe",
+            "$env:GITHUB_WORKSPACE\build\tfe-code.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $binary) { throw "tfe-code.exe not found under build" }
+          $env:TFE_CODE_NATIVE = $binary
+          ctest --test-dir build -C Release --timeout 120 --output-on-failure
+
       - name: Package Release
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p dist
@@ -116,13 +176,36 @@ jobs:
             shasum -a 256 "$ARCHIVE" > "${ARCHIVE}.sha256"
           fi
 
+      - name: Package Release (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $binary = @(
+            "$env:GITHUB_WORKSPACE\build\Release\tfe-code.exe",
+            "$env:GITHUB_WORKSPACE\build\tfe-code.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $binary) { throw "tfe-code.exe not found under build" }
+          Copy-Item $binary dist\
+          # vcpkg's x64-windows triplet is dynamic: app-local deployment drops
+          # every dependent DLL next to the executable, so ship the whole set.
+          Copy-Item (Join-Path (Split-Path $binary) "*.dll") dist\ -Force
+          Copy-Item build\_deps\objectbox-download-src\lib\objectbox.dll dist\
+
+          # Verify binary execution in an isolated directory.
+          & .\dist\tfe-code.exe help | Out-Null
+
+          $archive = "tfe-code-${{ matrix.target }}.zip"
+          Compress-Archive -Path dist\* -DestinationPath $archive -Force
+          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+          "$hash  $archive" | Out-File -Encoding ascii "$archive.sha256"
+
       - name: Upload Matrix Build Artifact
         uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
           path: |
-            tfe-code-${{ matrix.target }}.tar.gz
-            tfe-code-${{ matrix.target }}.tar.gz.sha256
+            tfe-code-${{ matrix.target }}.*
 
       - name: Upload Release Artifacts
         uses: softprops/action-gh-release@v2
@@ -130,8 +213,7 @@ jobs:
         with:
           tag_name: ${{ github.event.inputs.tag_name || github.ref_name }}
           files: |
-            tfe-code-${{ matrix.target }}.tar.gz
-            tfe-code-${{ matrix.target }}.tar.gz.sha256
+            tfe-code-${{ matrix.target }}.*
           draft: false
           prerelease: false
 

@@ -65,3 +65,81 @@ jobs:
 
       - name: Run Python Pytest Suite with Native Binary
         run: TFE_CODE_NATIVE="$GITHUB_WORKSPACE/build/tfe-code" TFE_CODE_RENDERER="$GITHUB_WORKSPACE/build/tfe-code-render" pytest -v tests/
+
+  windows-native:
+    name: Windows (MSVC) Native CI
+    # Pin the VS 2022 image: windows-latest now ships Visual Studio 2026
+    # (MSVC 14.52), whose headers reject reflectcpp 0.25's view_t alias.
+    runs-on: windows-2022
+    steps:
+      - name: Checkout TFEngineCode
+        uses: actions/checkout@v4
+
+      - name: Checkout TextFoundryEngine
+        uses: actions/checkout@v4
+        with:
+          repository: Artem535/TextFoundryEngine
+          ref: feat/structural-fragments
+          path: TextFoundryEngine
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          # Shares the key scheme with the release workflow; bump the prefix to
+          # invalidate stale package archives after a runner or compiler change.
+          key: vcpkg-bincache-v1-Windows-2022-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-bincache-v1-Windows-2022-${{ runner.arch }}-
+
+      - name: Install vcpkg Dependencies
+        shell: pwsh
+        env:
+          VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}/vcpkg-bincache,readwrite"
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-windows
+
+      - name: Save vcpkg binary cache
+        # Save before the build so a later failure still warms the next run:
+        # actions/cache's own post step is skipped when a job fails.
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: vcpkg-bincache-v1-Windows-2022-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+
+      - name: Set up Python
+        # The fast-route suite drives `apply --check` through the Python
+        # interpreter, which is `python` on Windows.
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Configure CMake
+        shell: pwsh
+        env:
+          VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}/vcpkg-bincache,readwrite"
+        run: |
+          # Let CMake pick the installed Visual Studio generator: windows-latest
+          # images have moved to Visual Studio 2026, and the multi-config layout
+          # (`build\Release`) is what the test and packaging steps expect.
+          cmake -B build `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DTEXTFOUNDRY_SOURCE_DIR="$env:GITHUB_WORKSPACE/TextFoundryEngine"
+
+      - name: Build Native Targets
+        run: cmake --build build --config Release --parallel
+
+      - name: Run Native CTests
+        shell: pwsh
+        run: |
+          # The Visual Studio generator writes to build\Release; a single-config
+          # generator (Ninja) writes to build\. Resolve either layout.
+          $binary = @(
+            "$env:GITHUB_WORKSPACE\build\Release\tfe-code.exe",
+            "$env:GITHUB_WORKSPACE\build\tfe-code.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $binary) { throw "tfe-code.exe not found under build" }
+          $env:TFE_CODE_NATIVE = $binary
+          ctest --test-dir build -C Release --timeout 120 --output-on-failure

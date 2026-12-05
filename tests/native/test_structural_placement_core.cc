@@ -1,9 +1,6 @@
 // Structural placement contracts: bare-module parents resolve, class-marker
 // punctuation is inherited, before/after anchors are exclusive, and responses
 // surface the created and moved role ids.
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "test_platform.h"
 #include "workspace.h"
 
 namespace fs = std::filesystem;
@@ -50,25 +48,8 @@ struct Result {
 
 Result Run(const fs::path& root, const fs::path& binary,
            const std::vector<std::string>& args, const std::string& stdin_text) {
-  const auto out_path = root / ".tfe-code-test.stdout";
-  const auto err_path = root / ".tfe-code-test.stderr";
-  const auto in_path = root / ".tfe-code-test.stdin";
-  Write(in_path, stdin_text);
-  std::string command = "cd " + Quote(root.string()) + " && " + Quote(binary.string());
-  for (const auto& arg : args) command += " " + Quote(arg);
-  command += " <" + Quote(in_path.string());
-  command += " >" + Quote(out_path.string()) + " 2>" + Quote(err_path.string());
-  const int status = std::system(command.c_str());
-  Result result;
-  result.code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-  std::ifstream out_stream(out_path, std::ios::binary);
-  result.out = {std::istreambuf_iterator<char>(out_stream), {}};
-  std::ifstream err_stream(err_path, std::ios::binary);
-  result.err = {std::istreambuf_iterator<char>(err_stream), {}};
-  fs::remove(out_path);
-  fs::remove(err_path);
-  fs::remove(in_path);
-  return result;
+  const auto child = tfe::test::RunProcess(binary, args, root, stdin_text);
+  return Result{child.code, child.out, child.err};
 }
 
 int main() {

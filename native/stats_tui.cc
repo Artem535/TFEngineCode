@@ -1,6 +1,6 @@
 #include "tui.h"
 
-#include <unistd.h>
+#include "platform.h"
 
 #include <cstdio>
 #include <iomanip>
@@ -29,7 +29,7 @@ using ftxui::vbox;
 }  // namespace
 
 int RunStatsTui(Workspace& workspace) {
-  if (!isatty(fileno(stdin)) || !isatty(fileno(stdout))) {
+  if (!platform::IsTerminal(0) || !platform::IsTerminal(1)) {
     std::cerr << "stats --tui requires an interactive terminal on stdin and stdout\n";
     return 2;
   }
