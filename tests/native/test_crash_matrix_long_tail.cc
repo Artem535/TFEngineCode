@@ -173,8 +173,10 @@ int main(int argc, char** argv) {
       ExpectCrashAt(root, crash_target, "later-source-write",
                     "later source write " + crash_target.string());
       // The crash left sources partially rewritten; the next command recovers.
-      std::ifstream journal_probe(root / ".tfe-code/transaction.json");
-      Expect(journal_probe.good(), "crash did not leave a recovery journal");
+      {
+        std::ifstream journal_probe(root / ".tfe-code/transaction.json");
+        Expect(journal_probe.good(), "crash did not leave a recovery journal");
+      }
       (void)workspace.LoadProject();
       // a.py was written first, so its uncommitted change must be gone.
       Expect(Read(root / "a.py") == a_before,

@@ -111,7 +111,7 @@ int main() {
              "the inference notice repeats after the mode was recorded");
     }
 
-    fs::remove_all(root);
+    tfe::test::RemoveTree(root);
     std::cout << "index_mode_core tests passed\n";
     return 0;
   } catch (const std::exception& e) {

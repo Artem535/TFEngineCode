@@ -7,6 +7,7 @@
 #include <string>
 
 #include "objectbox_store.h"
+#include "test_platform.h"
 
 namespace fs = std::filesystem;
 
@@ -94,7 +95,7 @@ int main() {
   Expect(rolled_back.blocks.contains("mod.file"),
          "a failed batch destroyed the previously committed state");
 
-  fs::remove_all(db);
+  tfe::test::RemoveTree(db);
   std::cout << "objectbox_store_tests passed\n";
   return 0;
 }

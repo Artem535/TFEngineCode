@@ -93,7 +93,7 @@ int main() {
                "db apply did not materialise untouched sibling source for test suite");
       }
       tfe::test::UnsetEnv("TFE_CODE_INDEX");
-      fs::remove_all(root);
+      tfe::test::RemoveTree(root);
     }
 
     // 2. Short version prefixes, unambiguous suffixes, multi-error batch diagnostics,

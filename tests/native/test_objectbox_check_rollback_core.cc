@@ -66,7 +66,7 @@ int main() {
   }
 
   tfe::test::UnsetEnv("TFE_CODE_INDEX");
-  fs::remove_all(root);
+  tfe::test::RemoveTree(root);
   std::cout << "objectbox_check_rollback_tests passed\n";
   return 0;
 }

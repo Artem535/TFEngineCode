@@ -59,6 +59,14 @@ inline void WriteAll(const fs::path& path, const std::string& text) {
   stream.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 
+// Windows keeps ObjectBox store handles open in the process-global engine
+// registry until the process exits, so deleting an ObjectBox workspace mid-run
+// fails with a sharing violation there (POSIX unlinks open files happily).
+inline void RemoveTree(const fs::path& root) {
+  std::error_code error;
+  fs::remove_all(root, error);
+}
+
 #if defined(_WIN32)
 inline std::wstring Widen(const std::string& value) {
   if (value.empty()) return {};
@@ -119,9 +127,12 @@ inline ProcessResult RunProcess(const fs::path& executable,
 
   ProcessResult result;
 #if defined(_WIN32)
-  const auto create = [](const fs::path& path, DWORD access, DWORD disposition) {
+  // Handles in standard positions must be inheritable, or the child silently
+  // loses stderr/stdout when CreateProcess builds its handle table.
+  SECURITY_ATTRIBUTES inheritable{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+  const auto create = [&](const fs::path& path, DWORD access, DWORD disposition) {
     return CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                       nullptr, disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
+                       &inheritable, disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
   };
   HANDLE input = create(in_path, GENERIC_READ, OPEN_EXISTING);
   HANDLE output = create(out_path, GENERIC_WRITE, CREATE_ALWAYS);
@@ -161,7 +172,16 @@ inline ProcessResult RunProcess(const fs::path& executable,
     throw std::runtime_error("Cannot start " + executable.string());
   }
   CloseHandle(process.hThread);
-  WaitForSingleObject(process.hProcess, INFINITE);
+  const DWORD waited = WaitForSingleObject(process.hProcess, 120000);
+  if (waited == WAIT_TIMEOUT) {
+    TerminateProcess(process.hProcess, 124);
+    WaitForSingleObject(process.hProcess, 5000);
+    CloseHandle(process.hProcess);
+    fs::remove(in_path);
+    fs::remove(out_path);
+    fs::remove(err_path);
+    throw std::runtime_error("Timed out running " + executable.string());
+  }
   DWORD status = 0;
   GetExitCodeProcess(process.hProcess, &status);
   CloseHandle(process.hProcess);
