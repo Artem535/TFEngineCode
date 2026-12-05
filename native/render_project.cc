@@ -1,6 +1,7 @@
 // Extracted from the TextFoundryEngine code-fragments prototype.
 // MIT License; see LICENSE.
 #include <algorithm>
+#include <cstddef>
 #include <exception>
 #include <fstream>
 #include <iostream>
@@ -260,7 +261,8 @@ std::map<std::string, FileResult> BuildFiles(const Project& project,
     // reference graph; no repository cache is shared between threads.
     Resolver resolver(project);
     #pragma omp for schedule(dynamic, 1)
-    for (size_t index = 0; index < names.size(); ++index) {
+    for (std::ptrdiff_t index = 0;
+         index < static_cast<std::ptrdiff_t>(names.size()); ++index) {
       try {
         values[index].text = resolver.Render(names[index]);
         if (graphs) values[index].graph = resolver.Edges();
@@ -310,7 +312,8 @@ Applied ApplyMany(const Project& project, const std::vector<Edit>& edits, unsign
     Resolver before(project);
     Resolver after(patched);
     #pragma omp for schedule(dynamic, 1)
-    for (size_t index = 0; index < names.size(); ++index) {
+    for (std::ptrdiff_t index = 0;
+         index < static_cast<std::ptrdiff_t>(names.size()); ++index) {
       try {
         bool candidate = true;
         try {

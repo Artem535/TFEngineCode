@@ -295,7 +295,7 @@ std::string FragmentSuggestion(const Project& project, const std::string& fragme
   std::string suggestion;
   size_t found = 0;
   for (const auto& [id, node] : project.blocks) {
-    if (!node.text.contains(fragment)) continue;
+    if (node.text.find(fragment) == std::string::npos) continue;
     if (found++ == 3) break;
     const std::string alias = ShortestRoleAlias(project, id);
     const std::string short_ver = node.version.substr(0, 12);
@@ -329,7 +329,7 @@ std::string OwnLines(const Node& node) {
   for (const auto& line_view : std::views::split(node.text, '\n')) {
     std::string line(line_view.begin(), line_view.end());
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (line.contains("{{")) continue;
+    if (line.find("{{") != std::string::npos) continue;
     const bool blank = line.find_first_not_of(" \t") == std::string::npos;
     if (blank) {
       if (last_blank) continue;
@@ -366,8 +366,8 @@ std::string NoMatchMessage(const Project& project,
     if (has_file_filter && !file_roles.contains(id)) continue;
     size_t hits = 0;
     for (const auto& word : words) {
-      if (id.contains(word)) hits += 3;
-      else if (node.text.contains(word)) hits += 1;
+      if (id.find(word) != std::string::npos) hits += 3;
+      else if (node.text.find(word) != std::string::npos) hits += 1;
     }
     if (hits > 0) ranked.emplace_back(hits, id);
   }
@@ -413,7 +413,7 @@ std::regex IgnorePattern(const std::string& pattern, bool directory_only) {
         source += "[^/]*";
       }
     } else {
-      if (special.contains(pattern[i])) source += '\\';
+      if (special.find(pattern[i]) != std::string::npos) source += '\\';
       source += pattern[i];
     }
   }
@@ -436,7 +436,7 @@ std::vector<IgnoreRule> ParseIgnoreRules(const std::string& text) {
     if (directory_only) line.pop_back();
     if (line.starts_with('/')) line.erase(line.begin());
     if (line.empty()) throw std::runtime_error("ignore rule has no path");
-    const bool component = !line.contains('/');
+    const bool component = line.find('/') == std::string::npos;
     rules.push_back({directory_only, component, IgnorePattern(line, directory_only)});
   }
   return rules;
@@ -823,7 +823,7 @@ std::string RemoveChildPlaceholder(const std::string& parent_text, const std::st
 std::string FindParentRole(const Project& project, const std::string& child_id) {
   const std::string token = "{{" + child_id + "}}";
   for (const auto& [id, node] : project.blocks) {
-    if (node.text.contains(token)) return id;
+    if (node.text.find(token) != std::string::npos) return id;
   }
   return "";
 }
@@ -1637,7 +1637,8 @@ std::string Workspace::Search(const std::vector<std::string>& terms, const std::
       }
     } else {
       matched = std::ranges::any_of(terms, [&](const std::string& term) {
-        return id.contains(term) || node.text.contains(term);
+        return id.find(term) != std::string::npos ||
+               node.text.find(term) != std::string::npos;
       });
     }
     if (matched) ids.push_back(id);
@@ -1672,7 +1673,7 @@ std::string Workspace::Search(const std::vector<std::string>& terms, const std::
         }
       } else {
         line_matched = std::ranges::any_of(terms, [&](const std::string& term) {
-          return value.contains(term);
+          return value.find(term) != std::string::npos;
         });
       }
       if (line_matched) {
@@ -1717,7 +1718,8 @@ std::string Workspace::PrepareBatch(const std::vector<std::string>& terms,
     // one-call equivalent of reading them.
     if (!terms.empty()) {
       const auto matched = [&](const std::string& term) {
-        return id.contains(term) || node.text.contains(term);
+        return id.find(term) != std::string::npos ||
+               node.text.find(term) != std::string::npos;
       };
       if (!std::ranges::any_of(terms, matched)) continue;
     }
@@ -1816,7 +1818,8 @@ std::string Workspace::Context(const std::vector<std::string>& terms,
         const bool is_leaf = RoleChildren(node).empty();
         const std::string own = is_leaf ? node.text : OwnLines(node);
         const bool hit = std::ranges::any_of(terms, [&](const std::string& term) {
-          return (is_leaf && id.contains(term)) || own.contains(term);
+          return (is_leaf && id.find(term) != std::string::npos) ||
+                 own.find(term) != std::string::npos;
         });
         if (hit) selected.insert(id);
       }
@@ -1833,7 +1836,8 @@ std::string Workspace::Context(const std::vector<std::string>& terms,
         const bool container_hit =
             selected.contains(id) ||
             std::ranges::any_of(terms, [&](const std::string& term) {
-              return id.contains(term) || own.contains(term);
+              return id.find(term) != std::string::npos ||
+                     own.find(term) != std::string::npos;
             });
         if (!container_hit) continue;
         const auto desc_tree = RoleSubtree(snapshot.project, id);
@@ -1970,7 +1974,7 @@ std::string Workspace::Context(const std::vector<std::string>& terms,
       for (const auto& line_view : std::views::split(text, '\n')) {
         std::string line(line_view.begin(), line_view.end());
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.contains("{{")) continue;
+        if (line.find("{{") != std::string::npos) continue;
 
         const auto first_non_space = line.find_first_not_of(" \t");
         if (first_non_space == std::string::npos) continue;
@@ -2121,7 +2125,7 @@ std::string Workspace::Outline(const std::string& target, int depth, bool relati
         std::string value(line.begin(), line.end());
         if (!value.empty() && value != "\r") ++lines;
         if (first.empty() && value.find_first_not_of(" \t\r") != std::string::npos &&
-            !value.contains("{{")) first = value;
+            value.find("{{") == std::string::npos) first = value;
       }
       output += std::string(static_cast<size_t>(level) * 2, ' ') + name_of(id) + " (" +
                 std::to_string(lines) + " lines";
@@ -2171,7 +2175,7 @@ std::vector<TuiFileRow> Workspace::TuiSnapshot(const std::string& path_prefix) {
         std::string value(line.begin(), line.end());
         if (!value.empty() && value != "\r") ++role.line_count;
         if (role.first_line.empty() && value.find_first_not_of(" \t\r") != std::string::npos &&
-            !value.contains("{{")) {
+            value.find("{{") == std::string::npos) {
           role.first_line = value;
         }
       }
@@ -2478,7 +2482,7 @@ ApplyResult Workspace::Watch(int timeout_ms, bool once) {
     void handleFileAction(efsw::WatchID /*watchid*/, const std::string& dir,
                           const std::string& filename, efsw::Action /*action*/,
                           const std::string& /*oldFilename*/) override {
-      if (filename.empty() || filename.contains(".tmp-")) return;
+      if (filename.empty() || filename.find(".tmp-") != std::string::npos) return;
       const std::filesystem::path full = std::filesystem::path(dir) / filename;
       std::error_code ec;
       const auto rel = std::filesystem::relative(full, root_, ec);
