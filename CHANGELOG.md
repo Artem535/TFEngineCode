@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.7.0
+
+### Bulk codemods
+- `tfe-code replace PATTERN --with REWRITE` replaces RE2 matches across the
+  roles selected by queries, `--file`, `--prefix` or `--all`. Each match is
+  widened to the smallest unique line fragment, overlapping fragments merge,
+  `{{child}}` references are never rewritten, and the batch commits through the
+  same atomic, version-guarded `apply` path.
+- `search --regex --ids` and `prepare-batch` are documented as the discovery and
+  scripted-composition path when a plain regex is not enough.
+
+### Preview and verification
+- `apply --dry-run` / `replace --dry-run` run the normal version, fragment and
+  syntax validation and render the files without writing source, state, index
+  or draft. `--diff` prints a unified diff on stderr.
+- POSIX checks prefer `bash -o pipefail -c` and fall back to `sh -c`, so a
+  failing stage in a pipeline fails the check instead of being masked by the
+  last command's exit status.
+
+### Cheap reads and index diagnostics
+- `show IDS --ids` and `context ... --headings-only` return `#@ role [v:HASH]`
+  headers without role bodies.
+- `index [--json] [--rebuild]` reports the active index mode, store size,
+  role/file counts and store-vs-mirror health, and can republish the ObjectBox
+  store from the `project.json` mirror.
+
+### Docs
+- The skill covers bulk refactors and codemods, degraded-role diagnosis and
+  recovery, cheap role versions, the QML → C++ singleton recipe, ObjectBox index
+  health, dry-run/check rules, and the external-edit → `sync` / new-file →
+  `import` rule.
+
 ## 0.6.0
 
 ### XML import
