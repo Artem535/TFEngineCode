@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Windows build
+- The native CLI now builds with MSVC x64. `native/platform.{h,cc}` isolates the
+  platform differences: interactive-terminal detection (with Windows virtual-terminal
+  enabling), the workspace file lock (`flock` / `LockFileEx`), process id, immediate
+  exit for the crash hook, and the `apply --check`/`check` shell runner (`/bin/sh -c` /
+  `cmd.exe /d /s /c` with the child's stderr merged into stdout).
+- CI builds and runs the C++ suites on `windows-latest`, and the release workflow
+  publishes `tfe-code-x86_64-pc-windows-msvc.zip` (`tfe-code.exe` + `objectbox.dll`)
+  alongside the existing Linux and macOS archives.
+- The C++ suites share `tests/native/test_platform.h`: child processes with captured
+  stdio, environment helpers, and crash injection by re-executing the suite instead of
+  `fork()`.
+- CMake links `textfoundry_core`/`textfoundry_objectbox_store` without the GNU-only
+  `LINK_GROUP` on MSVC and copies `objectbox.dll` beside every executable and test.
+
 ## 0.6.0
 
 ### XML import

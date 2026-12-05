@@ -1,9 +1,6 @@
 // Crash recovery: an interrupted commit leaves a write-ahead journal that the
 // next command rolls back; malformed journals must be rejected without touching
 // managed files or recovery evidence.
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -14,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "test_platform.h"
 #include "workspace.h"
 
 namespace fs = std::filesystem;
@@ -31,7 +29,20 @@ std::string Read(const fs::path& path) {
 void Expect(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
 }
-int main() {
+int main(int argc, char** argv) {
+  if (tfe::test::IsCrashChild(argc, argv)) {
+    tfe::code::Workspace child_workspace(fs::current_path());
+    const auto child_project = child_workspace.LoadProject();
+    std::vector<tfe::code::RoleEdit> child_edits{
+        {"a.one", child_project.blocks.at("a.one").version, "return 1", "return 10"}};
+    if (child_project.blocks.contains("b.two")) {
+      child_edits.push_back(
+          {"b.two", child_project.blocks.at("b.two").version, "return 2", "return 20"});
+    }
+    child_workspace.Apply(child_edits, std::nullopt);
+    return 0;
+  }
+  const fs::path self = tfe::test::SelfPath(argv[0]);
 for (const auto& crash_target : {fs::path("a.py"), fs::path(".tfe-code/project.json"),
                                    fs::path(".tfe-code/state.json")}) {
     const fs::path crash_root = fs::temp_directory_path() /
@@ -50,20 +61,8 @@ for (const auto& crash_target : {fs::path("a.py"), fs::path(".tfe-code/project.j
     const auto before_project = Read(crash_root / ".tfe-code/project.json");
     const auto before_state = Read(crash_root / ".tfe-code/state.json");
     const auto absolute_target = crash_root / crash_target;
-    const pid_t child = fork();
-    Expect(child >= 0, "cannot fork crash test");
-    if (child == 0) {
-      setenv("TFE_CODE_TEST_CRASH_AFTER", absolute_target.c_str(), 1);
-      try {
-        crash_workspace.Apply(edits, std::nullopt);
-      } catch (const std::exception&) {
-        _exit(1);
-      }
-      _exit(0);
-    }
-    int status = 0;
-    Expect(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
-           WEXITSTATUS(status) == 90,
+    const int status = tfe::test::RunCrashChild(self, crash_root, "apply", absolute_target);
+    Expect(status == 90,
            "commit did not terminate at the requested write boundary");
     Expect(fs::exists(crash_root / ".tfe-code/transaction.json"),
            "interrupted commit did not leave a recovery journal");
@@ -94,25 +93,10 @@ for (const auto& crash_target : {fs::path("a.py"), fs::path(".tfe-code/project.j
     Write(symlink_root / "a.py", "def one():\n    return 1\n");
     tfe::code::Workspace symlinked_workspace(symlink_root);
     symlinked_workspace.Import({"a.py"});
-    const auto symlinked_project = symlinked_workspace.LoadProject();
-    const std::vector<tfe::code::RoleEdit> symlinked_edits{
-        {"a.one", symlinked_project.blocks.at("a.one").version, "return 1", "return 10"}};
     const auto symlinked_before = Read(symlink_root / "a.py");
     const auto symlinked_target = symlink_root / "a.py";
-    const pid_t child = fork();
-    Expect(child >= 0, "cannot fork crash test");
-    if (child == 0) {
-      setenv("TFE_CODE_TEST_CRASH_AFTER", symlinked_target.c_str(), 1);
-      try {
-        symlinked_workspace.Apply(symlinked_edits, std::nullopt);
-      } catch (const std::exception&) {
-        _exit(1);
-      }
-      _exit(0);
-    }
-    int status = 0;
-    Expect(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
-               WEXITSTATUS(status) == 90,
+    const int status = tfe::test::RunCrashChild(self, symlink_root, "apply", symlinked_target);
+    Expect(status == 90,
            "crash hook ignored a symlinked workspace root");
     Expect(fs::exists(symlink_root / ".tfe-code/transaction.json"),
            "interrupted commit through a symlinked root left no recovery journal");

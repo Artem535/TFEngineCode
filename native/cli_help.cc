@@ -1,6 +1,6 @@
 #include "cli_help.h"
 
-#include <unistd.h>
+#include "platform.h"
 
 #include <cstdlib>
 #include <sstream>
@@ -18,7 +18,7 @@ bool UseColor() {
     if (std::getenv("NO_COLOR") != nullptr) return false;
     const char* term = std::getenv("TERM");
     if (term != nullptr && std::string_view(term) == "dumb") return false;
-    return isatty(STDOUT_FILENO) != 0;
+    return platform::IsTerminal(1);
   }();
   return use;
 }

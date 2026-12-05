@@ -170,6 +170,7 @@ add_library(tfe_code_core STATIC
   native/hash.cc
   native/mcp_server.cc
   native/objectbox_store.cc
+  native/platform.cc
   native/python_import.cc
   native/qml_import.cc
   native/render_project.cc
@@ -185,12 +186,38 @@ if(APPLE)
     unofficial::tree-sitter::tree-sitter
     tree_sitter_python_grammar tree_sitter_cpp_grammar tree_sitter_typescript_grammar tree_sitter_rust_grammar tree_sitter_go_grammar tree_sitter_qmljs_grammar tree_sitter_xml_grammar
     ctre::ctre efsw::efsw re2::re2 phoenix_mcp_stdio)
+elseif(WIN32)
+  # LINK_GROUP is a GNU/Clang driver feature; MSVC's link.exe rejects it. The
+  # engine store and the engine core are also listed explicitly, so the default
+  # archive search order resolves their cross references.
+  target_link_libraries(tfe_code_core PUBLIC
+    textfoundry_core textfoundry_objectbox_store
+    unofficial::tree-sitter::tree-sitter
+    tree_sitter_python_grammar tree_sitter_cpp_grammar tree_sitter_typescript_grammar tree_sitter_rust_grammar tree_sitter_go_grammar tree_sitter_qmljs_grammar tree_sitter_xml_grammar
+    ctre::ctre efsw::efsw re2::re2 phoenix_mcp_stdio)
 else()
   target_link_libraries(tfe_code_core PUBLIC
     "$<LINK_GROUP:RESCAN,textfoundry_core,textfoundry_objectbox_store>"
     unofficial::tree-sitter::tree-sitter
     tree_sitter_python_grammar tree_sitter_cpp_grammar tree_sitter_typescript_grammar tree_sitter_rust_grammar tree_sitter_go_grammar tree_sitter_qmljs_grammar tree_sitter_xml_grammar
     ctre::ctre efsw::efsw re2::re2 phoenix_mcp_stdio)
+endif()
+# ObjectBox ships objectbox.dll beside its import library, and vcpkg's app-local
+# deployment knows nothing about that imported target. Copy the runtime next to
+# every executable so the CLI and the test suites start from the build tree on
+# Windows without a PATH tweak.
+if(WIN32)
+  function(tfe_code_deploy_objectbox target)
+    if(TARGET objectbox)
+      add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "$<TARGET_FILE:objectbox>" "$<TARGET_FILE_DIR:${target}>"
+        VERBATIM)
+    endif()
+  endfunction()
+else()
+  function(tfe_code_deploy_objectbox target)
+  endfunction()
 endif()
 if(OpenMP_CXX_FOUND)
   target_link_libraries(tfe_code_core PUBLIC OpenMP::OpenMP_CXX)
@@ -201,6 +228,7 @@ endif()
 target_compile_definitions(tfe_code_core PUBLIC TFE_CODE_VERSION="${PROJECT_VERSION}")
 add_executable(tfe-code-render native/renderer.cc)
 target_link_libraries(tfe-code-render PRIVATE tfe_code_core)
+tfe_code_deploy_objectbox(tfe-code-render)
 # The FTXUI dashboard is presentation: core stays linkable without a terminal
 # library, so only the tfe-code executable pulls the TUI and CLI11 in.
 add_library(tfe_code_tui STATIC native/tui.cc native/stats_tui.cc)
@@ -208,6 +236,7 @@ target_link_libraries(tfe_code_tui PUBLIC tfe_code_core
   ftxui::screen ftxui::dom ftxui::component)
 add_executable(tfe-code native/main.cc)
 target_link_libraries(tfe-code PRIVATE tfe_code_core CLI11::CLI11 tfe_code_tui)
+tfe_code_deploy_objectbox(tfe-code)
 if(APPLE)
   set(_tfe_rpath "@loader_path")
 else()
@@ -262,6 +291,7 @@ if(BUILD_TESTING)
     endif()
     set_target_properties(${test_name} PROPERTIES
       BUILD_RPATH "${_tfe_rpath};${CMAKE_CURRENT_BINARY_DIR}/_deps/objectbox-download-src/lib")
+    tfe_code_deploy_objectbox(${test_name})
     add_test(NAME ${test_name} COMMAND ${test_name})
     set(tfe_code_test_registered_namespace "${test_name}")
     list(APPEND tfe_code_test_registered "${tfe_code_test_registered_namespace}")
@@ -313,6 +343,9 @@ if(BUILD_TESTING)
   set(tfe_code_test_manifest_path
     "${CMAKE_CURRENT_BINARY_DIR}/tests/native/tfe_code_test_manifest.txt")
   file(WRITE "${tfe_code_test_manifest_path}" "${tfe_code_test_manifest}")
+  # The path reaches C++ through a string-literal compile definition; forward
+  # slashes stop MSVC from reading Windows backslashes as escape sequences.
+  file(TO_CMAKE_PATH "${tfe_code_test_manifest_path}" tfe_code_test_manifest_include_path)
 
   # Legacy single-file suite: registered unless the subset excludes its module.
   if(NOT TFE_CODE_ADD_TESTS OR "python" IN_LIST TFE_CODE_ADD_TESTS)
@@ -320,6 +353,7 @@ if(BUILD_TESTING)
     target_link_libraries(python_import_tests PRIVATE tfe_code_core)
     set_target_properties(python_import_tests PROPERTIES
       BUILD_RPATH "${_tfe_rpath};${CMAKE_CURRENT_BINARY_DIR}/_deps/objectbox-download-src/lib")
+    tfe_code_deploy_objectbox(python_import_tests)
     add_test(NAME python_import_tests COMMAND python_import_tests)
     list(APPEND tfe_code_test_registered "python_import_tests")
   endif()
@@ -344,8 +378,9 @@ if(BUILD_TESTING)
     target_link_libraries(${tfe_code_wiring_test} PRIVATE tfe_code_core)
     set_target_properties(${tfe_code_wiring_test} PROPERTIES
       BUILD_RPATH "${_tfe_rpath};${CMAKE_CURRENT_BINARY_DIR}/_deps/objectbox-download-src/lib")
+    tfe_code_deploy_objectbox(${tfe_code_wiring_test})
     target_compile_definitions(${tfe_code_wiring_test} PRIVATE
-      "TFE_CODE_TEST_MANIFEST=\"${tfe_code_test_manifest_path}\""
+      "TFE_CODE_TEST_MANIFEST=\"${tfe_code_test_manifest_include_path}\""
       "TFE_CODE_TEST_MANIFEST_SHA256=\"${tfe_code_test_manifest_sha}\""
       "TFE_CODE_REGISTERED_TESTS=\"${tfe_code_registered_joined}\""
       "TFE_CODE_ALL_TEST_MODULES=\"${tfe_code_modules_joined}\"")
@@ -355,15 +390,19 @@ if(BUILD_TESTING)
   message(STATUS "tfe-code test modules: ${tfe_code_test_modules}")
   message(STATUS "tfe-code registered tests: ${tfe_code_test_registered}")
 
-  # test_workspace.cc was split into per-module suites. Keep it as an opt-in
-  # fallback (-DTFE_CODE_ADD_TESTS=workspace) because it duplicates the coverage.
-  if((TFE_CODE_ADD_TESTS AND "workspace" IN_LIST TFE_CODE_ADD_TESTS) OR
+  # test_workspace.cc was split into per-module suites. It still carries the
+  # POSIX fork-based crash harness and is not registered on Windows; the split
+  # crash suites cover the same recovery paths there. Keep it as an opt-in
+  # fallback on POSIX (-DTFE_CODE_ADD_TESTS=workspace) because it duplicates the
+  # coverage.
+  if(NOT WIN32 AND ((TFE_CODE_ADD_TESTS AND "workspace" IN_LIST TFE_CODE_ADD_TESTS) OR
      (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/test_workspace.cc" AND
-      NOT tfe_code_test_sources))
+      NOT tfe_code_test_sources)))
     add_executable(workspace_tests tests/native/test_workspace.cc)
     target_link_libraries(workspace_tests PRIVATE tfe_code_core)
     set_target_properties(workspace_tests PROPERTIES
       BUILD_RPATH "${_tfe_rpath};${CMAKE_CURRENT_BINARY_DIR}/_deps/objectbox-download-src/lib")
+    tfe_code_deploy_objectbox(workspace_tests)
     add_test(NAME workspace_tests COMMAND workspace_tests)
   endif()
 endif()

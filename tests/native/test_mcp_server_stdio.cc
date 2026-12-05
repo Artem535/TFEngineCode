@@ -1,6 +1,12 @@
 // End-to-end stdio test for the PhoenixMcp-backed `tfe-code serve [--mcp]` server.
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
+#include <cerrno>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +24,77 @@
 namespace fs = std::filesystem;
 
 namespace {
+
+int OpenPipe(int fds[2]) {
+#if defined(_WIN32)
+  return _pipe(fds, 64 * 1024, _O_BINARY);
+#else
+  return pipe(fds);
+#endif
+}
+
+void CloseFd(int fd) {
+  if (fd < 0) return;
+#if defined(_WIN32)
+  _close(fd);
+#else
+  close(fd);
+#endif
+}
+
+int WriteFd(int fd, const char* data, size_t size) {
+#if defined(_WIN32)
+  return _write(fd, data, static_cast<unsigned int>(size));
+#else
+  return static_cast<int>(::write(fd, data, size));
+#endif
+}
+
+int ReadFd(int fd, char* data, size_t size) {
+#if defined(_WIN32)
+  return _read(fd, data, static_cast<unsigned int>(size));
+#else
+  return static_cast<int>(::read(fd, data, size));
+#endif
+}
+
+// PhoenixMcp's Windows stdio transport reads std::cin / writes std::cout and
+// ignores the explicit descriptors. Point CRT descriptors 0 and 1 at the pipes
+// for the server thread, then restore the test's own streams afterwards.
+struct StdioRedirect {
+#if defined(_WIN32)
+  int saved_in = -1;
+  int saved_out = -1;
+  bool active = false;
+#endif
+};
+
+void RedirectStdioToPipes(int input_read, int output_write, StdioRedirect& state) {
+#if defined(_WIN32)
+  state.saved_in = _dup(0);
+  state.saved_out = _dup(1);
+  _dup2(input_read, 0);
+  _dup2(output_write, 1);
+  state.active = true;
+#else
+  (void)input_read;
+  (void)output_write;
+  (void)state;
+#endif
+}
+
+void RestoreStdio(StdioRedirect& state) {
+#if defined(_WIN32)
+  if (!state.active) return;
+  _dup2(state.saved_in, 0);
+  _dup2(state.saved_out, 1);
+  _close(state.saved_in);
+  _close(state.saved_out);
+  state.active = false;
+#else
+  (void)state;
+#endif
+}
 
 void Expect(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
@@ -39,27 +116,32 @@ void SendLine(int fd, const std::string& json_line) {
   const char* ptr = payload.data();
   size_t remaining = payload.size();
   while (remaining > 0) {
-    const ssize_t n = ::write(fd, ptr, remaining);
+    const int n = WriteFd(fd, ptr, remaining);
     Expect(n > 0, "Failed to write to MCP server input pipe");
     ptr += n;
     remaining -= static_cast<size_t>(n);
   }
 }
 
-std::string ReadLine(FILE* stream) {
-  char* line = nullptr;
-  size_t cap = 0;
-  const ssize_t len = ::getline(&line, &cap, stream);
-  if (len <= 0) {
-    std::free(line);
-    throw std::runtime_error("Unexpected EOF reading from MCP server output pipe");
+std::string ReadLine(int fd) {
+  std::string line;
+  char character = '\0';
+  while (true) {
+    const int len = ReadFd(fd, &character, 1);
+    if (len == 0) {
+      throw std::runtime_error("Unexpected EOF reading from MCP server output pipe");
+    }
+    if (len < 0) {
+#if !defined(_WIN32)
+      if (errno == EINTR) continue;
+#endif
+      throw std::runtime_error("Failed to read from MCP server output pipe");
+    }
+    if (character == '\n') break;
+    line.push_back(character);
   }
-  std::string result(line, static_cast<size_t>(len));
-  std::free(line);
-  while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
-    result.pop_back();
-  }
-  return result;
+  while (!line.empty() && line.back() == '\r') line.pop_back();
+  return line;
 }
 
 }  // namespace
@@ -68,23 +150,22 @@ int main() {
   int in_pipe[2] = {-1, -1};
   int out_pipe[2] = {-1, -1};
   std::thread server_thread;
-  FILE* reader = nullptr;
+  int reader = -1;
+  StdioRedirect redirect;
   auto cleanup = [&]() {
-    if (in_pipe[1] >= 0) {
-      ::close(in_pipe[1]);
-      in_pipe[1] = -1;
-    }
-    if (in_pipe[0] >= 0) {
-      ::close(in_pipe[0]);
-      in_pipe[0] = -1;
-    }
+    CloseFd(in_pipe[1]);
+    in_pipe[1] = -1;
+    CloseFd(in_pipe[0]);
+    in_pipe[0] = -1;
     if (server_thread.joinable()) {
       server_thread.join();
     }
-    if (reader != nullptr) {
-      ::fclose(reader);
-      reader = nullptr;
-    }
+    RestoreStdio(redirect);
+    CloseFd(out_pipe[0]);
+    out_pipe[0] = -1;
+    CloseFd(out_pipe[1]);
+    out_pipe[1] = -1;
+    reader = -1;
   };
 
   try {
@@ -95,18 +176,19 @@ int main() {
               "def greet(name: str) -> str:\n"
               "    return \"hello\"\n");
 
-    Expect(::pipe(in_pipe) == 0, "pipe(in_pipe) failed");
-    Expect(::pipe(out_pipe) == 0, "pipe(out_pipe) failed");
+    Expect(OpenPipe(in_pipe) == 0, "pipe(in_pipe) failed");
+    Expect(OpenPipe(out_pipe) == 0, "pipe(out_pipe) failed");
 
     tfe::code::Workspace workspace(root);
     int server_exit_code = -1;
+    RedirectStdioToPipes(in_pipe[0], out_pipe[1], redirect);
     server_thread = std::thread([&]() {
       server_exit_code = tfe::code::RunMcpServer(workspace, in_pipe[0], out_pipe[1]);
-      ::close(out_pipe[1]);
+      CloseFd(out_pipe[1]);
+      out_pipe[1] = -1;
     });
 
-    reader = ::fdopen(out_pipe[0], "r");
-    Expect(reader != nullptr, "fdopen(out_pipe[0]) failed");
+    reader = out_pipe[0];
 
     // 1. initialize
     SendLine(in_pipe[1],
@@ -316,15 +398,16 @@ int main() {
     cleanup();
 
     // A second session negotiates the current protocol revision (2025-11-25).
-    Expect(::pipe(in_pipe) == 0, "pipe(in_pipe) v2 failed");
-    Expect(::pipe(out_pipe) == 0, "pipe(out_pipe) v2 failed");
+    Expect(OpenPipe(in_pipe) == 0, "pipe(in_pipe) v2 failed");
+    Expect(OpenPipe(out_pipe) == 0, "pipe(out_pipe) v2 failed");
     tfe::code::Workspace workspace_v2(root);
+    RedirectStdioToPipes(in_pipe[0], out_pipe[1], redirect);
     server_thread = std::thread([&]() {
       server_exit_code = tfe::code::RunMcpServer(workspace_v2, in_pipe[0], out_pipe[1]);
-      ::close(out_pipe[1]);
+      CloseFd(out_pipe[1]);
+      out_pipe[1] = -1;
     });
-    reader = ::fdopen(out_pipe[0], "r");
-    Expect(reader != nullptr, "fdopen(out_pipe[0]) v2 failed");
+    reader = out_pipe[0];
     SendLine(in_pipe[1],
              R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"tfe-test","version":"1.0.0"}}})");
     const std::string init_v2 = ReadLine(reader);
@@ -344,15 +427,16 @@ int main() {
     // An unknown future protocol revision must come back as either a spec
     // negotiation result (the server's supported version) or an explicit
     // rejection - never a hang and never an echo of the unknown version.
-    Expect(::pipe(in_pipe) == 0, "pipe(in_pipe) v3 failed");
-    Expect(::pipe(out_pipe) == 0, "pipe(out_pipe) v3 failed");
+    Expect(OpenPipe(in_pipe) == 0, "pipe(in_pipe) v3 failed");
+    Expect(OpenPipe(out_pipe) == 0, "pipe(out_pipe) v3 failed");
     tfe::code::Workspace workspace_v3(root);
+    RedirectStdioToPipes(in_pipe[0], out_pipe[1], redirect);
     server_thread = std::thread([&]() {
       server_exit_code = tfe::code::RunMcpServer(workspace_v3, in_pipe[0], out_pipe[1]);
-      ::close(out_pipe[1]);
+      CloseFd(out_pipe[1]);
+      out_pipe[1] = -1;
     });
-    reader = ::fdopen(out_pipe[0], "r");
-    Expect(reader != nullptr, "fdopen(out_pipe[0]) v3 failed");
+    reader = out_pipe[0];
     SendLine(in_pipe[1],
              R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2099-01-01","capabilities":{},"clientInfo":{"name":"tfe-test","version":"1.0.0"}}})");
     const std::string init_v3 = ReadLine(reader);

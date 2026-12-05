@@ -120,8 +120,13 @@ std::string ShellQuote(const std::string& text) {
 void WarnIfIndexNotIgnored(const fs::path& root) {
   std::error_code error;
   if (!fs::exists(root / ".git", error)) return;
+#if defined(_WIN32)
+  const std::string command = "git -C \"" + root.string() +
+                              "\" check-ignore -q -- .tfe-code >NUL 2>&1";
+#else
   const std::string command = "git -C " + ShellQuote(root.string()) +
                               " check-ignore -q -- .tfe-code >/dev/null 2>&1";
+#endif
   if (std::system(command.c_str()) == 0) return;
   std::cerr << "warning: .tfe-code/ is not ignored by git; add \".tfe-code/\" to .gitignore "
                "so the generated index is not committed\n";

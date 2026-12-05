@@ -1,10 +1,5 @@
 #include "workspace.h"
 
-#include <fcntl.h>
-#include <sys/file.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -34,6 +29,7 @@
 #include "ts_import.h"
 #include "xml_import.h"
 #include "render_project.h"
+#include "platform.h"
 #include "role_document.h"
 
 namespace tfe::code {
@@ -41,30 +37,10 @@ namespace {
 
 class Lock {
  public:
-  explicit Lock(const std::filesystem::path& path) {
-    fd_ = open(path.c_str(), O_RDWR | O_CREAT, 0600);
-    if (fd_ < 0) throw std::runtime_error("Cannot open workspace lock");
-    // Bounded wait instead of an uninterruptible one. `apply --check` holds this
-    // lock while the check runs, so a check command that invokes `tfe-code`
-    // itself would otherwise block on itself with no diagnostic at all.
-    for (int attempt = 0; attempt < 300; ++attempt) {
-      if (flock(fd_, LOCK_EX | LOCK_NB) == 0) return;
-      if (errno != EWOULDBLOCK) break;
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    close(fd_);
-    throw std::runtime_error(
-        "Workspace is busy: another tfe-code command holds .tfe-code/lock. A check "
-        "command must not call tfe-code; use plain test commands instead.");
-  }
-  ~Lock() {
-    if (fd_ >= 0) {
-      flock(fd_, LOCK_UN);
-      close(fd_);
-    }
-  }
+  explicit Lock(const std::filesystem::path& path) : lock_(path) {}
+  ~Lock() = default;
  private:
-  int fd_ = -1;
+  platform::FileLock lock_;
 };
 
 std::string ReadBinary(const std::filesystem::path& path) {
@@ -81,7 +57,7 @@ void WriteBinary(const std::filesystem::path& path, const std::string& bytes) {
 }
 
 void AtomicWrite(const std::filesystem::path& path, const std::string& bytes) {
-  const auto temporary = path.string() + ".tmp-" + std::to_string(getpid());
+  const auto temporary = path.string() + ".tmp-" + std::to_string(platform::ProcessId());
   WriteBinary(temporary, bytes);
   std::filesystem::rename(temporary, path);
 }
@@ -98,7 +74,7 @@ void CrashAfterWrite(const std::filesystem::path& path) {
   const auto expected = std::filesystem::weakly_canonical(std::filesystem::path(target), error);
   if (error) return;
   const auto written = std::filesystem::weakly_canonical(path, error);
-  if (!error && written == expected) _exit(90);
+  if (!error && written == expected) platform::ExitNow(90);
 }
 
 bool IsSupportedSourceFile(const std::string& path) {
@@ -631,19 +607,7 @@ std::string ReceiptKey(const std::string& project,
 // shell command hides a failure behind the pipeline's own status, and an agent
 // that cannot see the code assumes the batch passed.
 int RunCheck(const std::string& command, const std::filesystem::path& root) {
-  const pid_t child = fork();
-  if (child < 0) throw std::runtime_error("Cannot start check process");
-  if (child == 0) {
-    if (chdir(root.c_str()) != 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) _exit(126);
-    execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
-    _exit(127);
-  }
-  int status = 0;
-  while (waitpid(child, &status, 0) < 0) {
-    if (errno != EINTR) throw std::runtime_error("Cannot wait for check process");
-  }
-  if (!WIFEXITED(status)) return 128 + WTERMSIG(status);
-  return WEXITSTATUS(status);
+  return platform::RunShellCommand(command, root);
 }
 
 uint64_t EstimateTokens(uint64_t bytes) {

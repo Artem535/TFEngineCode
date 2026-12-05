@@ -2,9 +2,6 @@
 // unambiguous role suffixes, compact `#@` patch batches, multi-error batch
 // diagnostics with target versions, `--amend` recovery, and accurate `changed`
 // reporting on unmaterialised ObjectBox workspaces.
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -14,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "test_platform.h"
 #include "workspace.h"
 
 namespace fs = std::filesystem;
@@ -52,23 +50,8 @@ struct CliResult {
 CliResult RunCli(const fs::path& root, const fs::path& binary,
                  const std::vector<std::string>& args,
                  const std::string& stdin_text = "") {
-  const auto out_path = root / ".tfe-fast-test.stdout";
-  const auto err_path = root / ".tfe-fast-test.stderr";
-  const auto in_path = root / ".tfe-fast-test.stdin";
-  Write(in_path, stdin_text);
-  std::string command = "cd " + Quote(root.string()) + " && " + Quote(binary.string());
-  for (const auto& arg : args) command += " " + Quote(arg);
-  command += " <" + Quote(in_path.string());
-  command += " >" + Quote(out_path.string()) + " 2>" + Quote(err_path.string());
-  const int status = std::system(command.c_str());
-  CliResult result;
-  result.code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-  result.out = Read(out_path);
-  result.err = Read(err_path);
-  fs::remove(out_path);
-  fs::remove(err_path);
-  fs::remove(in_path);
-  return result;
+  const auto child = tfe::test::RunProcess(binary, args, root, stdin_text);
+  return CliResult{child.code, child.out, child.err};
 }
 
 }  // namespace
@@ -78,6 +61,11 @@ int main() {
     const char* env_binary = std::getenv("TFE_CODE_NATIVE");
     const fs::path binary = env_binary ? fs::path(env_binary) : fs::current_path() / "tfe-code";
     Expect(fs::exists(binary), "native CLI not found at " + binary.string());
+#if defined(_WIN32)
+    const std::string python = "python";
+#else
+    const std::string python = "python3";
+#endif
 
     // 1. ObjectBox unmaterialised workspace reports only logically changed files.
     {
@@ -85,7 +73,7 @@ int main() {
       fs::remove_all(root);
       Write(root / "src/pkg/events.py", "def emit():\n    return 'ok'\n");
       Write(root / "src/pkg/untouched.py", "def stay():\n    return 42\n");
-      setenv("TFE_CODE_INDEX", "objectbox", 1);
+      tfe::test::SetEnv("TFE_CODE_INDEX", "objectbox");
       {
         tfe::code::Workspace ws(root);
         ws.Import({"src"});
@@ -104,7 +92,7 @@ int main() {
         Expect(fs::exists(root / "src/pkg/untouched.py"),
                "db apply did not materialise untouched sibling source for test suite");
       }
-      unsetenv("TFE_CODE_INDEX");
+      tfe::test::UnsetEnv("TFE_CODE_INDEX");
       fs::remove_all(root);
     }
 
@@ -263,7 +251,7 @@ int main() {
       const auto failed = RunCli(
           root, binary,
           {"apply", "--check",
-           "python3 -c \"import sys; sys.path.insert(0, 'src'); "
+           python + " -c \"import sys; sys.path.insert(0, 'src'); "
            "from app.events import Event; assert Event().kind() == 'info'\""},
           patch);
       Expect(failed.code == 1, "failing check must exit 1");
@@ -282,7 +270,7 @@ int main() {
       const auto passed = RunCli(
           root, binary,
           {"apply", "--amend", "--check",
-           "python3 -c \"import sys; sys.path.insert(0, 'src'); "
+           python + " -c \"import sys; sys.path.insert(0, 'src'); "
            "from app.events import Event; from app.store import EventStore; "
            "assert Event().kind() == 'info'; "
            "assert 'level TEXT' in EventStore().init_schema()\""},

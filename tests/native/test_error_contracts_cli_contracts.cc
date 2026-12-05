@@ -4,9 +4,6 @@
 // distinguishable from rejected operations, and a rejected command must never
 // rewrite a managed file. The test drives the real binary so it locks the CLI
 // contract rather than an internal function signature.
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +13,7 @@
 #include <vector>
 
 #include "hash.h"
+#include "test_platform.h"
 #include "workspace.h"
 
 namespace fs = std::filesystem;
@@ -54,23 +52,8 @@ struct Result {
 Result Run(const fs::path& root, const fs::path& binary,
            const std::vector<std::string>& args,
            const std::string& stdin_text = "") {
-  const auto out_path = root / ".tfe-code-test.stdout";
-  const auto err_path = root / ".tfe-code-test.stderr";
-  const auto in_path = root / ".tfe-code-test.stdin";
-  Write(in_path, stdin_text);
-  std::string command = "cd " + Quote(root.string()) + " && " + Quote(binary.string());
-  for (const auto& arg : args) command += " " + Quote(arg);
-  command += " <" + Quote(in_path.string());
-  command += " >" + Quote(out_path.string()) + " 2>" + Quote(err_path.string());
-  const int status = std::system(command.c_str());
-  Result result;
-  result.code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-  result.out = Read(out_path);
-  result.err = Read(err_path);
-  fs::remove(out_path);
-  fs::remove(err_path);
-  fs::remove(in_path);
-  return result;
+  const auto child = tfe::test::RunProcess(binary, args, root, stdin_text);
+  return Result{child.code, child.out, child.err};
 }
 
 int main() {
@@ -186,12 +169,20 @@ int main() {
     // `check` joins everything after the command verbatim: dash tokens belong to
     // the checked command, not to the CLI's own flag parsing.
     {
+#if defined(_WIN32)
+      const auto check_run = Run(root, binary, {"check", "cmd", "/c", "exit 0"});
+      const char* flag_token = "/c";
+      const char* command_token = "exit 0";
+#else
       const auto check_run = Run(root, binary, {"check", "bash", "-c", "true"});
-      Expect(check_run.code == 0, "`check bash -c true` exit code was " +
+      const char* flag_token = "-c";
+      const char* command_token = "true";
+#endif
+      Expect(check_run.code == 0, "`check` exit code was " +
                                       std::to_string(check_run.code) + ", expected 0: " +
                                       check_run.err);
-      Expect(check_run.out.find("-c") != std::string::npos &&
-                 check_run.out.find("true") != std::string::npos,
+      Expect(check_run.out.find(flag_token) != std::string::npos &&
+                 check_run.out.find(command_token) != std::string::npos,
              "`check` lost the verbatim command in its receipt: " + check_run.out);
     }
 

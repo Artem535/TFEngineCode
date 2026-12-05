@@ -4,9 +4,6 @@
 // apply. These cases close the deferred gaps: a crash during the first import,
 // a crash after a non-first source write, a crash after the receipt rewrite in
 // Workspace::Check(), and an interrupted recovery.
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -14,9 +11,14 @@
 #include <stdexcept>
 #include <string>
 
+#include "test_platform.h"
 #include "workspace.h"
 
 namespace fs = std::filesystem;
+
+// Crash children re-execute this suite and rebuild the workspace from their
+// working directory, so the injection hook reaches the same files.
+fs::path SelfPath;
 
 void Write(const fs::path& path, const std::string& text) {
   fs::create_directories(path.parent_path());
@@ -32,30 +34,45 @@ void Expect(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
 }
 
-// Runs `action` in a forked child with TFE_CODE_TEST_CRASH_AFTER pointing at
-// `target` and requires the process to die exactly at that write boundary.
-template <typename Action>
-void ExpectCrashAt(const fs::path& root, const fs::path& target, Action action,
-                   const std::string& description) {
+// Re-executes this suite with `scenario` and TFE_CODE_TEST_CRASH_AFTER pointing
+// at `target`, and requires the child to die exactly at that write boundary.
+void ExpectCrashAt(const fs::path& root, const fs::path& target,
+                   const std::string& scenario, const std::string& description) {
   const auto absolute_target = target.is_absolute() ? target : root / target;
-  const pid_t child = fork();
-  Expect(child >= 0, "cannot fork crash test: " + description);
-  if (child == 0) {
-    setenv("TFE_CODE_TEST_CRASH_AFTER", absolute_target.c_str(), 1);
-    try {
-      action();
-    } catch (const std::exception&) {
-      _exit(1);
-    }
-    _exit(0);
-  }
-  int status = 0;
-  Expect(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
-             WEXITSTATUS(status) == 90,
-         "crash point not reached: " + description);
+  const int status = tfe::test::RunCrashChild(SelfPath, root, scenario, absolute_target);
+  Expect(status == 90, "crash point not reached: " + description);
 }
 
-int main() {
+int main(int argc, char** argv) {
+  if (tfe::test::IsCrashChild(argc, argv)) {
+    const fs::path root = fs::current_path();
+    const std::string scenario = tfe::test::CrashChildScenario(argc, argv);
+    tfe::code::Workspace workspace(root);
+    if (scenario == "first-import") {
+      workspace.Import({"a.py", "b.py"});
+    } else if (scenario == "first-import-state") {
+      workspace.Import({"a.py"});
+    } else if (scenario == "later-source-write") {
+      const auto project = workspace.LoadProject();
+      const std::vector<tfe::code::RoleEdit> edits{
+          {"a.one", project.blocks.at("a.one").version, "return 1", "return 10"},
+          {"b.two", project.blocks.at("b.two").version, "return 2", "return 20"},
+          {"c.three", project.blocks.at("c.three").version, "return 3", "return 30"}};
+      workspace.Apply(edits, std::nullopt);
+    } else if (scenario == "receipt") {
+      (void)workspace.Check("exit 0");
+    } else if (scenario == "interrupted-recovery") {
+      const auto project = workspace.LoadProject();
+      const std::vector<tfe::code::RoleEdit> edits{
+          {"a.one", project.blocks.at("a.one").version, "return 1", "return 10"},
+          {"b.two", project.blocks.at("b.two").version, "return 2", "return 20"}};
+      workspace.Apply(edits, std::nullopt);
+    } else {
+      return 2;
+    }
+    return 0;
+  }
+  SelfPath = tfe::test::SelfPath(argv[0]);
   try {
     // (a) Crash while writing sources during the very first import. The journal
     // must exist, the next command must restore the pre-import (empty) state and
@@ -70,8 +87,7 @@ int main() {
       tfe::code::Workspace workspace(root);
       // write_sources is false for import, so the first write boundary is the
       // project index; crash there and require a clean, empty recovery state.
-      ExpectCrashAt(root, ".tfe-code/project.json",
-                    [&] { workspace.Import({"a.py", "b.py"}); },
+      ExpectCrashAt(root, ".tfe-code/project.json", "first-import",
                     "first import project write");
       Expect(fs::exists(root / ".tfe-code/transaction.json"),
              "interrupted first import did not leave a recovery journal");
@@ -110,8 +126,7 @@ int main() {
       Write(root / "a.py", "def one():\n    return 1\n");
       tfe::code::Workspace workspace(root);
       const auto a_before = Read(root / "a.py");
-      ExpectCrashAt(root, ".tfe-code/state.json",
-                    [&] { workspace.Import({"a.py"}); },
+      ExpectCrashAt(root, ".tfe-code/state.json", "first-import-state",
                     "first import state write");
       // After a first-import crash no committed state exists, so a consistent view
     // must refuse. Calling Render() also triggers recovery, which the next
@@ -155,7 +170,7 @@ int main() {
       const auto c_before = Read(root / "c.py");
       const auto project_before = Read(root / ".tfe-code/project.json");
       const auto state_before = Read(root / ".tfe-code/state.json");
-      ExpectCrashAt(root, crash_target, [&] { workspace.Apply(edits, std::nullopt); },
+      ExpectCrashAt(root, crash_target, "later-source-write",
                     "later source write " + crash_target.string());
       // The crash left sources partially rewritten; the next command recovers.
       std::ifstream journal_probe(root / ".tfe-code/transaction.json");
@@ -192,9 +207,7 @@ int main() {
       const auto a_before = Read(root / "a.py");
       const auto project_before = Read(root / ".tfe-code/project.json");
       const auto state_before = Read(root / ".tfe-code/state.json");
-      ExpectCrashAt(root, ".tfe-code/state.json",
-                    [&] { (void)workspace.Check("true"); },
-                    "receipt rewrite");
+      ExpectCrashAt(root, ".tfe-code/state.json", "receipt", "receipt rewrite");
       Expect(Read(root / "a.py") == a_before,
              "receipt rewrite crash changed source bytes");
       Expect(Read(root / ".tfe-code/project.json") == project_before,
@@ -206,7 +219,7 @@ int main() {
       Expect(recovered_state.schema == 1 &&
                  (previous_state || recovered_state.receipt.has_value()),
              "receipt rewrite crash left no usable state document");
-      const auto receipt = workspace.Check("true");
+      const auto receipt = workspace.Check("exit 0");
       Expect(receipt.passed, "repeated check after receipt crash did not pass");
       Expect(workspace.LoadState().receipt.has_value(),
              "receipt was not persisted after the crash");
@@ -230,7 +243,7 @@ int main() {
       const auto b_before = Read(root / "b.py");
       const auto project_before = Read(root / ".tfe-code/project.json");
       const auto state_before = Read(root / ".tfe-code/state.json");
-      ExpectCrashAt(root, "b.py", [&] { workspace.Apply(edits, std::nullopt); },
+      ExpectCrashAt(root, "b.py", "interrupted-recovery",
                     "preparing an interrupted recovery");
       const auto journal = root / ".tfe-code/transaction.json";
       Expect(fs::exists(journal), "no journal to interrupt the recovery of");

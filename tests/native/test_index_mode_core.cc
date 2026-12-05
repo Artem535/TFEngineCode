@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "test_platform.h"
 #include "workspace.h"
 
 namespace fs = std::filesystem;
@@ -31,7 +32,7 @@ std::string Read(const fs::path& path) {
   return {std::istreambuf_iterator<char>(stream), {}};
 }
 
-void ClearEnv() { unsetenv("TFE_CODE_INDEX"); }
+void ClearEnv() { tfe::test::UnsetEnv("TFE_CODE_INDEX"); }
 
 }  // namespace
 
@@ -42,7 +43,7 @@ int main() {
     Write(root / "a.py", "def one():\n    return 1\n");
 
     // 1. An explicit mode is used and recorded by the first successful write.
-    setenv("TFE_CODE_INDEX", "objectbox", 1);
+    tfe::test::SetEnv("TFE_CODE_INDEX", "objectbox");
     {
       tfe::code::Workspace workspace(root);
       Expect(workspace.IndexMode() == "objectbox",
@@ -67,7 +68,7 @@ int main() {
     }
 
     // 3. An explicit override wins over the recorded mode and becomes sticky.
-    setenv("TFE_CODE_INDEX", "json", 1);
+    tfe::test::SetEnv("TFE_CODE_INDEX", "json");
     {
       tfe::code::Workspace workspace(root);
       Expect(workspace.IndexMode() == "json", "explicit json mode was not selected");
@@ -82,7 +83,7 @@ int main() {
     }
 
     // 4. An unknown value is a usage error instead of a silent JSON fallback.
-    setenv("TFE_CODE_INDEX", "bogus", 1);
+    tfe::test::SetEnv("TFE_CODE_INDEX", "bogus");
     bool rejected = false;
     try {
       tfe::code::Workspace workspace(root);
